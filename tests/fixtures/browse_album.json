@@ -1,0 +1,156 @@
+{
+ "responseContext": {
+  "visitorData": "Cgtkc3RuZ2xSaERTbyiYkPXYBjIKCgJJThIEGgAgaUgBYqoCCqcCQ3RvQkNBVVNqQUVCcmRwT0NTa3RGWjJXelZvbmZoTTIzdHpWWTFidmswUkhzdEFBbWJKbGdUYWlNM1ExZW9SaVVrUkNTbEY3czNEOXlRSEt2UGgwSnNBX0h5SDRNZTlkeERGNVVLVXVUMUNFN2VuMHJ1X3JfNHJKR3lMSzBXNmdGbmd1ajE1MnhES05QMUxCb05WNzBOVmhqRVpMbUJDU2FQeU5FR2tNVDNUbnVjcTYzVkN5cEhya0pCYkQ1VzR2Tk1udTR5Z0ZNa1VCeng4dzZtd3R5ODRLNmdZNkk3cEZ3WXQ0LVJEOHk1Z2c2b0RpYVhObVYyQkpqSXV3Z21KbFNpR3o5Z1RHbEc5ZDkzVHJwWWF4cFJGbDNSOGp5RTRuY3Yxc1pROA%3D%3D"
+ },
+ "header": {
+  "musicElementHeaderRenderer": {
+   "title": {
+    "runs": [
+     {
+      "text": "Whenever You Need Somebody"
+     }
+    ]
+   }
+  }
+ },
+ "contents": {
+  "singleColumnBrowseResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "content": {
+       "sectionListRenderer": {
+        "contents": [
+         {
+          "itemSectionRenderer": {
+           "contents": [
+            {
+             "elementRenderer": {
+              "newElement": {
+               "type": {
+                "componentType": {
+                 "model": {
+                  "musicListItemWrapperModel": {
+                   "musicListItemData": {
+                    "title": "Never Gonna Give You Up",
+                    "subtitle": "Rick Astley \u2022 3:34 \u2022 2B plays",
+                    "onTap": {
+                     "innertubeCommand": {
+                      "watchEndpoint": {
+                       "videoId": "dQw4w9WgXcQ"
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         },
+         {
+          "itemSectionRenderer": {
+           "contents": [
+            {
+             "elementRenderer": {
+              "newElement": {
+               "type": {
+                "componentType": {
+                 "model": {
+                  "musicListItemWrapperModel": {
+                   "musicListItemData": {
+                    "title": "Whenever You Need Somebody",
+                    "subtitle": "Rick Astley \u2022 3:54 \u2022 26M plays",
+                    "onTap": {
+                     "innertubeCommand": {
+                      "watchEndpoint": {
+                       "videoId": "BeyEGebJ1l4"
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         },
+         {
+          "itemSectionRenderer": {
+           "contents": [
+            {
+             "elementRenderer": {
+              "newElement": {
+               "type": {
+                "componentType": {
+                 "model": {
+                  "musicListItemWrapperModel": {
+                   "musicListItemData": {
+                    "title": "Together Forever",
+                    "subtitle": "Rick Astley \u2022 3:26 \u2022 274M plays",
+                    "onTap": {
+                     "innertubeCommand": {
+                      "watchEndpoint": {
+                       "videoId": "yPYZpwSpKmA"
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         },
+         {
+          "itemSectionRenderer": {
+           "contents": [
+            {
+             "elementRenderer": {
+              "newElement": {
+               "type": {
+                "componentType": {
+                 "model": {
+                  "musicListItemWrapperModel": {
+                   "musicListItemData": {
+                    "title": "It Would Take a Strong Strong Man",
+                    "subtitle": "Rick Astley \u2022 3:41 \u2022 7.9M plays",
+                    "onTap": {
+                     "innertubeCommand": {
+                      "watchEndpoint": {
+                       "videoId": "VBssFzSx6sI"
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

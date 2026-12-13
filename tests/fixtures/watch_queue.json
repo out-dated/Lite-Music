@@ -1,0 +1,234 @@
+{
+ "contents": {
+  "singleColumnMusicWatchNextResultsRenderer": {
+   "tabbedRenderer": {
+    "watchNextTabbedResultsRenderer": {
+     "tabs": [
+      {
+       "tabRenderer": {
+        "content": {
+         "musicQueueRenderer": {
+          "content": {
+           "playlistPanelRenderer": {
+            "contents": [
+             {
+              "playlistPanelVideoRenderer": {
+               "videoId": "dQw4w9WgXcQ",
+               "title": {
+                "runs": [
+                 {
+                  "text": "Never Gonna Give You Up"
+                 }
+                ]
+               },
+               "longBylineText": {
+                "runs": [
+                 {
+                  "text": "Rick Astley"
+                 },
+                 {
+                  "text": " \u2022 "
+                 },
+                 {
+                  "text": "1.8B views"
+                 }
+                ]
+               },
+               "lengthText": {
+                "runs": [
+                 {
+                  "text": "3:34"
+                 }
+                ]
+               },
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3lrEQLVd7aUH6RTaLjc4JkVVNINHQ",
+                  "width": 400,
+                  "height": 225
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg?sqp=-oaymwEKCKAGEMIDIABIWg&rs=AMzJL3lfpZeEOiVk4TdFkCMcOh0F7fbuiQ",
+                  "width": 800,
+                  "height": 450
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg?sqp=-oaymwEKCNUGEN8DIABIWg&rs=AMzJL3nLqpAFoB_PJT8x1nZhejChLHwnKg",
+                  "width": 853,
+                  "height": 479
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "playlistPanelVideoRenderer": {
+               "videoId": "BeyEGebJ1l4",
+               "title": {
+                "runs": [
+                 {
+                  "text": "Whenever You Need Somebody (Radio Edit)"
+                 }
+                ]
+               },
+               "longBylineText": {
+                "runs": [
+                 {
+                  "text": "Rick Astley"
+                 },
+                 {
+                  "text": " \u2022 "
+                 },
+                 {
+                  "text": "20M views"
+                 }
+                ]
+               },
+               "lengthText": {
+                "runs": [
+                 {
+                  "text": "3:28"
+                 }
+                ]
+               },
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/BeyEGebJ1l4/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3n6tzILLoqMIuFg5ubIiaoB2UZm1Q",
+                  "width": 400,
+                  "height": 225
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/BeyEGebJ1l4/hq720.jpg?sqp=-oaymwEKCKAGEMIDIABIWg&rs=AMzJL3kFC4XjcMkM6_CyqMfDqpHfk81GqQ",
+                  "width": 800,
+                  "height": 450
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/BeyEGebJ1l4/hq720.jpg?sqp=-oaymwEKCNUGEN8DIABIWg&rs=AMzJL3nXT4qh1ku-puwO0JwUX8pCaRniaw",
+                  "width": 853,
+                  "height": 479
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "playlistPanelVideoRenderer": {
+               "videoId": "yPYZpwSpKmA",
+               "title": {
+                "runs": [
+                 {
+                  "text": "Together Forever (2022 Remaster)"
+                 }
+                ]
+               },
+               "longBylineText": {
+                "runs": [
+                 {
+                  "text": "Rick Astley"
+                 },
+                 {
+                  "text": " \u2022 "
+                 },
+                 {
+                  "text": "209M views"
+                 }
+                ]
+               },
+               "lengthText": {
+                "runs": [
+                 {
+                  "text": "3:24"
+                 }
+                ]
+               },
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/yPYZpwSpKmA/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3kXZXeY-1aCjQEWu0o-GXDChKEfOA",
+                  "width": 400,
+                  "height": 225
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/yPYZpwSpKmA/hq720.jpg?sqp=-oaymwEKCKAGEMIDIABIWg&rs=AMzJL3nqA7E9Wx_JH6kPluDXghiikdTQCQ",
+                  "width": 800,
+                  "height": 450
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/yPYZpwSpKmA/hq720.jpg?sqp=-oaymwEKCNUGEN8DIABIWg&rs=AMzJL3lC9wXIFuMohsv5Fv733SHdgMLDSA",
+                  "width": 853,
+                  "height": 479
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "playlistPanelVideoRenderer": {
+               "videoId": "VBssFzSx6sI",
+               "title": {
+                "runs": [
+                 {
+                  "text": "It Would Take a Strong Strong Man"
+                 }
+                ]
+               },
+               "longBylineText": {
+                "runs": [
+                 {
+                  "text": "Rick Astley"
+                 },
+                 {
+                  "text": " \u2022 "
+                 },
+                 {
+                  "text": "2.4M views"
+                 }
+                ]
+               },
+               "lengthText": {
+                "runs": [
+                 {
+                  "text": "3:41"
+                 }
+                ]
+               },
+               "thumbnail": {
+                "thumbnails": [
+                 {
+                  "url": "https://i.ytimg.com/vi/VBssFzSx6sI/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3kMSEt6CotRJVrYDBT3tAZaZ-FFIQ",
+                  "width": 400,
+                  "height": 225
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/VBssFzSx6sI/hq720.jpg?sqp=-oaymwEKCKAGEMIDIABIWg&rs=AMzJL3lJrqTIW0U-2c9YGQRoRYeWC7xzqA",
+                  "width": 800,
+                  "height": 450
+                 },
+                 {
+                  "url": "https://i.ytimg.com/vi/VBssFzSx6sI/hq720.jpg?sqp=-oaymwEKCNUGEN8DIABIWg&rs=AMzJL3nn5ZMyfBEOUTyiRQtqR6ECetW5YQ",
+                  "width": 853,
+                  "height": 479
+                 }
+                ]
+               }
+              }
+             }
+            ],
+            "isInfinite": true
+           }
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ "responseContext": {
+  "visitorData": "CgsteFpTYjJKMFJyQSiwofXYBjIKCgJJThIEGgAgYEgBYqsCCqgCQ3RzQkNBVVNqUUVCcmRwT0NTd3RCTzEyUDRtV3N3bUh3RjJfX1Q3eFlaa29ZZG42ZzVSc2FURDNWU0dCa0xLZ0gtR016YXhWQ0NoN0pSbmVlWFNwQ1h4NEVCdlNrZjJJYjcyckR1NGdRdlhHNldXLXdUa01abVJFQU1ybnpTTUYtRWc0dmx5R3NHUTFEc2pZRXJqSUJGcnJldTdqQTQtZld3UVNuUHM2Z2g1TVc2Y0trSUFYcXBUUl9mX0c4ZzJDZDhTT0hyVW9CVEpGQWM4Zk1PcHhGY1g1c2c1Y2U3TXZLWmw1Z3gtU3dvbWN3ejdFX1BMWHREZHJBZVNSa0JYS3pRZ2E5MXlmRlpNb3c4Q1d4NXR1MTVQcFI1Z0VXN1hkU2lhUzcyZ1A%3D"
+ }
+}

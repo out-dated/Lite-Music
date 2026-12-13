@@ -1,0 +1,5 @@
+#!/bin/sh
+# Terminal runs this. It starts the curses player with the bundled libmpv.
+DIR=$(cd "$(dirname "$0")" && pwd)
+export DYLD_FALLBACK_LIBRARY_PATH="$DIR${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+exec "$DIR/litemusic-ui" "$@"

@@ -1,0 +1,266 @@
+{
+ "responseContext": {
+  "visitorData": "CgtQYndVWVZmU2FrVSjHj_XYBjIKCgJJThIEGgAgTkgBYqoCCqcCQ3RvQkNBVVNqQUVCcmRwT0NScVNvd2p6ejRCRjlaeUI5SFNhQWlCbjNqTVZ6VTZKeFVzNnNQLTZjMGF4Y1RWTWIwV0tuLWQwYVgyZDlSQk9JNlFGMmZCMUk0OXNhdV9CVzVlUENRUnJKRVBldF9JLU5FdWUyczJ3SDl0cmI5MGt2T18yZTYtM1BQcWdma2RneEQ5N1JoV01ocjZVbUIwVFZJYk9scTliTkJSLTkxeEpKVnJsREQtUTJhazg0RHZ2dXdTakZ5Z0ZNa1VCeng4dzZvNThQTm5lbVhTamItQVlQVWpUUVNoMTFTYUpMOEdsY19WSi1RWkN0YmJESGEyWmh6eDRLUmNieUlZWXVFaXhtNUlPQW9rdVVuTzNyU2gzQXpWTmdRYw%3D%3D"
+ },
+ "contents": {
+  "tabbedSearchResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "content": {
+       "sectionListRenderer": {
+        "contents": [
+         {
+          "musicShelfRenderer": {
+           "contents": [
+            {
+             "musicTwoColumnItemRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Never Gonna Give You Up"
+                }
+               ]
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Rick Astley"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "3:34"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "2B plays"
+                }
+               ],
+               "accessibility": {
+                "accessibilityData": {
+                 "label": "Rick Astley \u2022 3 minutes, 34 seconds \u2022 2 billion plays"
+                }
+               }
+              },
+              "thumbnail": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://yt3.googleusercontent.com/eC9DfRcYSk4FE-fvDCJSu_4xsKdVMKxwmFTYFZwP8OqB7R4TKxAjKoR-Kp1lXeRi2WddPFYulSte4eW-=w60-h60-l90-rj",
+                   "width": 60,
+                   "height": 60
+                  },
+                  {
+                   "url": "https://yt3.googleusercontent.com/eC9DfRcYSk4FE-fvDCJSu_4xsKdVMKxwmFTYFZwP8OqB7R4TKxAjKoR-Kp1lXeRi2WddPFYulSte4eW-=w120-h120-l90-rj",
+                   "width": 120,
+                   "height": 120
+                  }
+                 ]
+                }
+               }
+              },
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "videoId": "lYBUbBu4W08"
+               }
+              }
+             }
+            },
+            {
+             "musicTwoColumnItemRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Never Gonna Give You Up (2022 Remaster)"
+                }
+               ]
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Rick Astley"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "3:34"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "14M plays"
+                }
+               ],
+               "accessibility": {
+                "accessibilityData": {
+                 "label": "Rick Astley \u2022 3 minutes, 34 seconds \u2022 14 million plays"
+                }
+               }
+              },
+              "thumbnail": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://yt3.googleusercontent.com/SCoMmJu-MRsB4-81EKNgLE-sv9LgLsP6q8aj8TFRE9I8GDPJww-UPzZr-k6C_mCg9q2-V4GzbNtU32pX=w60-h60-l90-rj",
+                   "width": 60,
+                   "height": 60
+                  },
+                  {
+                   "url": "https://yt3.googleusercontent.com/SCoMmJu-MRsB4-81EKNgLE-sv9LgLsP6q8aj8TFRE9I8GDPJww-UPzZr-k6C_mCg9q2-V4GzbNtU32pX=w120-h120-l90-rj",
+                   "width": 120,
+                   "height": 120
+                  }
+                 ]
+                }
+               }
+              },
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "videoId": "3BFTio5296w"
+               }
+              }
+             }
+            },
+            {
+             "musicTwoColumnItemRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Never, Never Gonna Give Ya Up"
+                }
+               ]
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Barry White"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "7:57"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "81M plays"
+                }
+               ],
+               "accessibility": {
+                "accessibilityData": {
+                 "label": "Barry White \u2022 7 minutes, 57 seconds \u2022 81 million plays"
+                }
+               }
+              },
+              "thumbnail": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://yt3.googleusercontent.com/A6TleP9VwdT0NlYRCT5Hu9xFJNPiVtDCKDaAtm7-kye5UCXcj1fFHvH_BTd9jDIdrTCPX0eqQCCEmQo=w60-h60-s-l90-rj",
+                   "width": 60,
+                   "height": 60
+                  },
+                  {
+                   "url": "https://yt3.googleusercontent.com/A6TleP9VwdT0NlYRCT5Hu9xFJNPiVtDCKDaAtm7-kye5UCXcj1fFHvH_BTd9jDIdrTCPX0eqQCCEmQo=w120-h120-s-l90-rj",
+                   "width": 120,
+                   "height": 120
+                  }
+                 ]
+                }
+               }
+              },
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "videoId": "QpbhSlce_ek"
+               }
+              }
+             }
+            },
+            {
+             "musicTwoColumnItemRenderer": {
+              "title": {
+               "runs": [
+                {
+                 "text": "Never Gonna Give You Up"
+                }
+               ]
+              },
+              "subtitle": {
+               "runs": [
+                {
+                 "text": "Carl D. Weatherspoon"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "4:09"
+                },
+                {
+                 "text": " \u2022 "
+                },
+                {
+                 "text": "772K plays"
+                }
+               ],
+               "accessibility": {
+                "accessibilityData": {
+                 "label": "Carl D. Weatherspoon \u2022 4 minutes, 9 seconds \u2022 772 thousand plays"
+                }
+               }
+              },
+              "thumbnail": {
+               "musicThumbnailRenderer": {
+                "thumbnail": {
+                 "thumbnails": [
+                  {
+                   "url": "https://yt3.googleusercontent.com/_Jjv3AG-HiX2nc8WXiZc58wZwrkuyxyyVXH1NNOxwWHLnvzSMODFDNgccq-eINCwMdAsN6YfVqcSxX2I=w60-h60-l90-rj",
+                   "width": 60,
+                   "height": 60
+                  },
+                  {
+                   "url": "https://yt3.googleusercontent.com/_Jjv3AG-HiX2nc8WXiZc58wZwrkuyxyyVXH1NNOxwWHLnvzSMODFDNgccq-eINCwMdAsN6YfVqcSxX2I=w120-h120-l90-rj",
+                   "width": 120,
+                   "height": 120
+                  }
+                 ]
+                }
+               }
+              },
+              "navigationEndpoint": {
+               "watchEndpoint": {
+                "videoId": "4P0hGbRvioQ"
+               }
+              }
+             }
+            }
+           ],
+           "continuations": [
+            {
+             "nextContinuationData": {
+              "continuation": "ErQDEhduZXZlciBnb25uYSBnaXZlIHlvdSB1cBqYA0VnV0tBUUlJQVVnVWFnb1FDUkFGRUFvUUF4QUVnZ0VMYkZsQ1ZXSkNkVFJYTURpQ0FRc3pRa1pVYVc4MU1qazJkNElCQzFGd1ltaFRiR05sWDJWcmdnRUxORkF3YUVkaVVuWnBiMUdDQVF0cFgxRTRPRlF4U0VsZmQ0SUJDMjEwYkhaTmVsZHViM1l3Z2dFTFYwaE9UekY1UVdsc2FGV0NBUXN4U1hodlJIWldNekJYTklJQkMyZDZjM05QZWxORGRtSk5nZ0VMVFVoRk1URkxWak0xVmxtQ0FRdDRUbTV1WjB0elVFSmtZNElCQzJoYU4wOXRPV2RGTFU5amdnRUxjRVJYY2s5TlMzTnVlVm1DQVF0elpqUkdNbDl5TURkTk1JSUJDM0pvTFZwRFQyZHZObmxaZ2dFTE1HczNRblo2VVZKeVQwbUNBUXRFY0hVd1ZHdHJUVGszZDRJQkMzZG5OREU0VEcweFFrSk5nZ0VMYUdSelpXaDFjbTVLZERDQ0FRdEpORkpSTTBsNlpEWjNhdyUzRCUzRBjx6tAu"
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

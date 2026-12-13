@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the terminal UI in a new Terminal window, because the player needs a
+# TTY. Called by the .app bundle only.
+DIR=$(cd "$(dirname "$0")" && pwd)
+exec /usr/bin/open -a Terminal "$DIR/start-ui"
