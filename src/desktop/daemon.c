@@ -23,7 +23,12 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -42,13 +47,23 @@
 #include "litemusic/stream_resolver.h"
 #include "litemusic/ytdlp.h"
 
-#define DAEMON_PROTOCOL 1
-#define TICK_MS 250
+#define DAEMON_PROTOCOL 2
+#define SERVER_PORT 52023
+#define SERVER_ACCEPT_TIMEOUT_S 15
+#define TICK_MS 120
+#define SEARCH_CACHE 8
+
+typedef struct search_cache_entry {
+    char query[256];
+    lm_queue results;
+} search_cache_entry;
 
 typedef struct daemon {
     lm_innertube *client;
+    lm_innertube *search_client; /* search runs off the command thread */
     lm_stream_resolver *resolver;
     lm_stream_resolver *prefetch;
+    lm_stream_resolver *prefetch2;
     lm_player_engine *engine;
     lm_player *player;
     lm_suggest *suggest;
@@ -61,13 +76,33 @@ typedef struct daemon {
     pthread_mutex_t out_lock;
     pthread_mutex_t state_lock;
     pthread_mutex_t prefetch_lock;
-    char prefetching_id[64];
+    char prefetching_id[2][64]; /* two neighbours resolve side by side */
+    char prefetch_want[16][64]; /* extra ids queued behind them */
+    int prefetch_want_count;
     pthread_t tick_thread;
+    pthread_t search_thread;
+    pthread_mutex_t search_lock;
+    pthread_cond_t search_cond;
     atomic_int stop;
     int tick_started;
+    int search_started;
+    int search_stop;
+    int search_pending;
+    int search_has_id;
+    int64_t search_id;
+    char search_query[256];
+    search_cache_entry search_cache[SEARCH_CACHE];
+    int search_cache_count;
+    int search_cache_next;
 
     int64_t resume_ms;     /* saved spot of the restored song */
-    int resume_pending;    /* 1 until mpv can take the seek and pause */
+    int resume_pending;    /* 1 until mpv can take the seek */
+    int resume_pause;      /* also pause once the seek is applied */
+    int64_t play_generation; /* incremented on every play/next/prev so a
+                              * stale background resolve can't load a track
+                              * the user already skipped past */
+    pthread_mutex_t display_lock; /* guards d->display_queue for the
+                                   * background radio-fetch thread */
 
     lm_player_state last_state;
     size_t last_index;
@@ -212,10 +247,11 @@ static void emit_dsp(daemon *d)
 {
     out_begin(d);
     (void)fprintf(stdout,
-                  "{\"event\":\"dsp\",\"bass_db\":%.2f,\"gain_db\":%.2f,"
-                  "\"normalize\":%d,\"speed\":%.3f,\"pitch_semitones\":%d}",
-                  d->dsp.bass_db, d->dsp.gain_db, d->dsp.normalize,
-                  d->dsp.speed, d->dsp.pitch_semitones);
+                  "{\"event\":\"dsp\",\"bass_db\":%.2f,\"treble_db\":%.2f,"
+                  "\"gain_db\":%.2f,\"normalize\":%d,\"speed\":%.3f,"
+                  "\"pitch_semitones\":%d}",
+                  d->dsp.bass_db, d->dsp.treble_db, d->dsp.gain_db,
+                  d->dsp.normalize, d->dsp.speed, d->dsp.pitch_semitones);
     out_end(d);
 }
 
@@ -420,11 +456,22 @@ static const char *error_code_for(const char *message)
 static void prefetch_next_track(daemon *d);
 static void prefetch_track_id(daemon *d, const char *video_id);
 
+/* Drop a pending resume seek. A new user action must never be paused or
+ * seeked by a restore that was meant for the previous song. */
+static void forget_resume(daemon *d)
+{
+    d->resume_pending = 0;
+    d->resume_pause = 0;
+    d->resume_ms = 0;
+}
+
 static void replace_display_queue(daemon *d, lm_queue *queue)
 {
+    pthread_mutex_lock(&d->display_lock);
     lm_queue_free(&d->display_queue);
     d->display_queue = *queue;
     lm_queue_init(queue);
+    pthread_mutex_unlock(&d->display_lock);
     emit_queue(d);
 }
 
@@ -434,60 +481,56 @@ static void emit_play_error(daemon *d, int64_t id, int has_id,
     emit_error(d, id, has_id, error_code_for(message), message, video_id);
 }
 
-/* Fetch the radio queue for track, set it, and start at index 0. The queue
- * is retained for the UI queue pane. */
-/* When a prefetch for this track is already running, wait for it instead of
- * resolving the same URL a second time. The click then feels quick. */
-static void wait_for_prefetch(daemon *d, const char *video_id)
-{
-    int i;
+typedef struct radio_fetch_job {
+    daemon *d;
+    char video_id[64];
+} radio_fetch_job;
 
-    if (d->resolver == NULL || video_id == NULL) {
-        return;
+/* Fetch the radio/watch queue in the background. When it arrives, replace
+ * the player's queue and the display queue, then prefetch the neighbours so
+ * Next/Prev are warm almost immediately. Runs on its own thread so it never
+ * blocks the command thread while the current track resolves. */
+static void *radio_fetch_main(void *arg)
+{
+    radio_fetch_job *job = arg;
+    char err[LM_ERR_BUF] = "";
+    char playlist_id[64];
+    lm_queue radio;
+    lm_status rs;
+
+    lm_queue_init(&radio);
+    (void)snprintf(playlist_id, sizeof(playlist_id), "RD%s", job->video_id);
+    rs = lm_innertube_watch_queue(job->d->client, job->video_id,
+                                   playlist_id, &radio, err);
+    if (rs == LM_OK && radio.count > 0) {
+        (void)lm_player_replace_queue(job->d->player, &radio, err);
+        replace_display_queue(job->d, &radio);
+        prefetch_next_track(job->d);
+    } else {
+        lm_queue_free(&radio);
     }
-    for (i = 0; i < 400; i++) {
-        if (lm_stream_resolver_is_cached(d->resolver, video_id)) {
-            return;
-        }
-        (void)pthread_mutex_lock(&d->prefetch_lock);
-        if (strcmp(d->prefetching_id, video_id) != 0) {
-            (void)pthread_mutex_unlock(&d->prefetch_lock);
-            return;
-        }
-        (void)pthread_mutex_unlock(&d->prefetch_lock);
-        (void)usleep(50000);
-    }
+    free(job);
+    return NULL;
 }
 
 static void start_track(daemon *d, int64_t id, int has_id, lm_track *track,
                         int use_radio, int64_t start_ms, int paused)
 {
     char err[LM_ERR_BUF] = "";
-    char playlist_id[64];
     lm_queue queue;
     lm_status status;
 
     lm_queue_init(&queue);
-    wait_for_prefetch(d, track->video_id);
-    if (use_radio) {
-        (void)snprintf(playlist_id, sizeof(playlist_id), "RD%s",
-                       track->video_id);
-        emit_status(d, "Loading queue...");
-        status = lm_innertube_watch_queue(d->client, track->video_id,
-                                          playlist_id, &queue, err);
-        if (status != LM_OK || queue.count == 0) {
-            lm_queue_free(&queue);
-            lm_queue_init(&queue);
-        }
+    /* Pause the old track at once. */
+    {
+        char pause_err[LM_ERR_BUF] = "";
+        (void)lm_player_pause(d->player, pause_err);
     }
-    if (queue.count == 0) {
-        if (lm_queue_push_copy(&queue, track) != 0) {
-            emit_error(d, id, has_id, "out_of_memory",
-                       "cannot allocate the queue", track->video_id);
-            return;
-        }
+    if (lm_queue_push_copy(&queue, track) != 0) {
+        emit_error(d, id, has_id, "out_of_memory",
+                   "cannot allocate the queue", track->video_id);
+        return;
     }
-
     status = lm_player_set_queue(d->player, &queue, err);
     if (status != LM_OK) {
         emit_error(d, id, has_id, "player", err, track->video_id);
@@ -495,50 +538,178 @@ static void start_track(daemon *d, int64_t id, int has_id, lm_track *track,
         return;
     }
     replace_display_queue(d, &queue);
-
+    /* Start the radio fetch in parallel with play resolution. It takes ~3s
+     * — about the same as the yt-dlp resolve — so by the time the current
+     * track starts playing, the neighbour URLs are already being cached. */
+    if (use_radio) {
+        radio_fetch_job *rjob = calloc(1, sizeof(*rjob));
+        if (rjob != NULL) {
+            rjob->d = d;
+            (void)snprintf(rjob->video_id, sizeof(rjob->video_id), "%s",
+                           track->video_id);
+            pthread_t radio_thread;
+            if (pthread_create(&radio_thread, NULL, radio_fetch_main, rjob) ==
+                0) {
+                (void)pthread_detach(radio_thread);
+            } else {
+                free(rjob);
+            }
+        }
+    }
+    /* Prefetch neighbours right away (none yet with a 1-track queue, but
+     * the radio thread will call prefetch_next_track again when it arrives). */
+    prefetch_next_track(d);
     emit_status(d, "Resolving audio...");
+    d->play_generation++;
     status = lm_player_play_index(d->player, 0, err);
     if (status != LM_OK) {
         emit_play_error(d, id, has_id, err, track->video_id);
     }
-    /* Restored song: mpv refuses a seek before the stream opens, so the tick
-     * thread jumps and pauses once playback really starts. */
     if (paused) {
         d->resume_ms = start_ms;
         d->resume_pending = 1;
+        d->resume_pause = 1;
+    } else {
+        forget_resume(d);
     }
-    prefetch_next_track(d);
     emit_snapshot(d, 1);
 }
 
-static void handle_search(daemon *d, yyjson_val *root, int64_t id, int has_id)
+/* Typing a query twice is common: keep the last few result sets so backspace
+ * and repeated searches answer instantly. Only the search worker touches
+ * this cache, so it needs no lock. */
+static search_cache_entry *search_cache_find(daemon *d, const char *query)
 {
-    const char *query = lm_json_get_str(root, "query", NULL);
+    int i;
+
+    for (i = 0; i < d->search_cache_count; i++) {
+        if (strcmp(d->search_cache[i].query, query) == 0) {
+            return &d->search_cache[i];
+        }
+    }
+    return NULL;
+}
+
+static void search_cache_put(daemon *d, const char *query,
+                             const lm_queue *results)
+{
+    search_cache_entry *entry;
+    size_t i;
+
+    entry = search_cache_find(d, query);
+    if (entry == NULL) {
+        if (d->search_cache_count < SEARCH_CACHE) {
+            entry = &d->search_cache[d->search_cache_count++];
+        } else {
+            entry = &d->search_cache[d->search_cache_next];
+            d->search_cache_next = (d->search_cache_next + 1) % SEARCH_CACHE;
+        }
+    } else {
+        lm_queue_free(&entry->results);
+    }
+    (void)snprintf(entry->query, sizeof(entry->query), "%s", query);
+    lm_queue_init(&entry->results);
+    for (i = 0; i < results->count; i++) {
+        if (lm_queue_push_copy(&entry->results, &results->items[i]) != 0) {
+            lm_queue_free(&entry->results);
+            lm_queue_init(&entry->results);
+            entry->query[0] = '\0';
+            return;
+        }
+    }
+}
+
+static void run_search(daemon *d, int64_t id, int has_id, const char *query)
+{
     lm_queue results;
     char err[LM_ERR_BUF] = "";
     lm_status status;
+    const lm_track *first;
+    search_cache_entry *cached;
+    size_t i;
 
-    if (query == NULL || query[0] == '\0') {
-        emit_error(d, id, has_id, "invalid_query", "query is empty", NULL);
-        return;
-    }
     emit_status(d, "Searching...");
     lm_queue_init(&results);
-    status = lm_innertube_search(d->client, query, NULL, &results, NULL, err);
+    cached = search_cache_find(d, query);
+    if (cached != NULL && cached->results.count > 0) {
+        emit_track_list(d, id, has_id, query, &cached->results);
+        for (i = 0; i < cached->results.count && i < 5; i++) {
+            first = lm_queue_at(&cached->results, i);
+            if (first != NULL) {
+                prefetch_track_id(d, first->video_id);
+            }
+        }
+        return;
+    }
+    status = lm_innertube_search(d->search_client != NULL ? d->search_client
+                                                          : d->client,
+                                 query, NULL, &results, NULL, err);
     if (status != LM_OK) {
         emit_error(d, id, has_id, "search_failed", err, NULL);
         lm_queue_free(&results);
         return;
     }
     emit_track_list(d, id, has_id, query, &results);
-    /* Warm the URL of the top result, so a click on it starts at once. */
-    {
-        const lm_track *first = lm_queue_at(&results, 0);
+    search_cache_put(d, query, &results);
+    /* Warm the first rows, so the song the user clicks is usually ready. */
+    for (i = 0; i < results.count && i < 5; i++) {
+        first = lm_queue_at(&results, i);
         if (first != NULL) {
             prefetch_track_id(d, first->video_id);
         }
     }
     lm_queue_free(&results);
+}
+
+/* One worker thread consumes the newest request, so a slow lookup never
+ * blocks playback and two searches never share a client. */
+static void *search_thread_main(void *arg)
+{
+    daemon *d = arg;
+
+    for (;;) {
+        char query[256];
+        int64_t id;
+        int has_id;
+
+        (void)pthread_mutex_lock(&d->search_lock);
+        while (!d->search_stop && !d->search_pending) {
+            (void)pthread_cond_wait(&d->search_cond, &d->search_lock);
+        }
+        if (d->search_stop) {
+            (void)pthread_mutex_unlock(&d->search_lock);
+            break;
+        }
+        (void)snprintf(query, sizeof(query), "%s", d->search_query);
+        id = d->search_id;
+        has_id = d->search_has_id;
+        d->search_pending = 0;
+        (void)pthread_mutex_unlock(&d->search_lock);
+
+        run_search(d, id, has_id, query);
+    }
+    return NULL;
+}
+
+static void handle_search(daemon *d, yyjson_val *root, int64_t id, int has_id)
+{
+    const char *query = lm_json_get_str(root, "query", NULL);
+
+    if (query == NULL || query[0] == '\0') {
+        emit_error(d, id, has_id, "invalid_query", "query is empty", NULL);
+        return;
+    }
+    if (!d->search_started) {
+        run_search(d, id, has_id, query);
+        return;
+    }
+    (void)pthread_mutex_lock(&d->search_lock);
+    (void)snprintf(d->search_query, sizeof(d->search_query), "%s", query);
+    d->search_id = id;
+    d->search_has_id = has_id;
+    d->search_pending = 1;
+    (void)pthread_cond_signal(&d->search_cond);
+    (void)pthread_mutex_unlock(&d->search_lock);
 }
 
 static void handle_play(daemon *d, yyjson_val *root, int64_t id, int has_id)
@@ -570,6 +741,7 @@ static void handle_play_index(daemon *d, yyjson_val *root, int64_t id,
         return;
     }
     track = lm_queue_at(&d->display_queue, (size_t)index);
+    forget_resume(d);
     emit_status(d, "Resolving audio...");
     status = lm_player_play_index(d->player, (size_t)index, err);
     if (status != LM_OK) {
@@ -675,6 +847,10 @@ static void handle_dsp(daemon *d, yyjson_val *root, int64_t id, int has_id)
     if (yyjson_obj_get(root, "bass_db") != NULL) {
         d->dsp.bass_db = lm_json_get_double(root, "bass_db", d->dsp.bass_db);
     }
+    if (yyjson_obj_get(root, "treble_db") != NULL) {
+        d->dsp.treble_db =
+            lm_json_get_double(root, "treble_db", d->dsp.treble_db);
+    }
     if (yyjson_obj_get(root, "gain_db") != NULL) {
         d->dsp.gain_db = lm_json_get_double(root, "gain_db", d->dsp.gain_db);
     }
@@ -715,41 +891,98 @@ static size_t current_queue_index(const daemon *d)
 
 typedef struct prefetch_job {
     daemon *d;
+    int slot;
     char video_id[64];
 } prefetch_job;
+
+static void prefetch_spawn(daemon *d, const char *video_id);
 
 /* Resolve one track on a private resolver, then seed the main cache. */
 static void *prefetch_main(void *arg)
 {
     prefetch_job *job = arg;
+    lm_stream_resolver *resolver =
+        job->slot == 0 ? job->d->prefetch : job->d->prefetch2;
     lm_track track;
     lm_stream stream;
     char err[LM_ERR_BUF] = "";
 
     lm_track_init(&track);
     lm_stream_init(&stream);
-    if (job->d->prefetch != NULL &&
+    if (resolver != NULL &&
         lm_track_set_video_id(&track, job->video_id) == 0 &&
-        lm_stream_resolver_resolve(job->d->prefetch, &track, &stream, err) ==
-            LM_OK) {
+        lm_stream_resolver_resolve(resolver, &track, &stream, err) == LM_OK) {
         (void)lm_stream_resolver_seed(job->d->resolver, job->video_id,
-                                      stream.url,
-                                      stream.expires_at_unix_ms);
+                                      stream.url, stream.expires_at_unix_ms);
     }
     lm_stream_free(&stream);
     lm_track_free(&track);
-    (void)pthread_mutex_lock(&job->d->prefetch_lock);
-    job->d->prefetching_id[0] = '\0';
-    (void)pthread_mutex_unlock(&job->d->prefetch_lock);
+    {
+        char next[64];
+        next[0] = '\0';
+        (void)pthread_mutex_lock(&job->d->prefetch_lock);
+        if (strcmp(job->d->prefetching_id[job->slot], job->video_id) == 0) {
+            job->d->prefetching_id[job->slot][0] = '\0';
+        }
+        if (job->d->prefetch_want_count > 0) {
+            (void)snprintf(next, sizeof(next), "%s",
+                           job->d->prefetch_want[0]);
+            for (int i = 1; i < job->d->prefetch_want_count; i++) {
+                (void)snprintf(job->d->prefetch_want[i - 1],
+                               sizeof(job->d->prefetch_want[0]), "%s",
+                               job->d->prefetch_want[i]);
+            }
+            job->d->prefetch_want_count--;
+            (void)snprintf(job->d->prefetching_id[job->slot],
+                           sizeof(job->d->prefetching_id[0]), "%s", next);
+        }
+        (void)pthread_mutex_unlock(&job->d->prefetch_lock);
+        if (next[0] != '\0') {
+            prefetch_spawn(job->d, next);
+        }
+    }
     free(job);
     return NULL;
 }
 
-/* Warm the stream URL cache for one video id, in the background. */
-static void prefetch_track_id(daemon *d, const char *video_id)
+/* Spawn the worker for one slot. The caller owns prefetching_id[slot]. */
+static void prefetch_spawn_slot(daemon *d, int slot, const char *video_id)
 {
     prefetch_job *job;
     pthread_t thread;
+
+    job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        (void)pthread_mutex_lock(&d->prefetch_lock);
+        d->prefetching_id[slot][0] = '\0';
+        (void)pthread_mutex_unlock(&d->prefetch_lock);
+        return;
+    }
+    job->d = d;
+    job->slot = slot;
+    (void)snprintf(job->video_id, sizeof(job->video_id), "%s", video_id);
+    if (pthread_create(&thread, NULL, prefetch_main, job) != 0) {
+        free(job);
+        (void)pthread_mutex_lock(&d->prefetch_lock);
+        d->prefetching_id[slot][0] = '\0';
+        (void)pthread_mutex_unlock(&d->prefetch_lock);
+        return;
+    }
+    (void)pthread_detach(thread);
+}
+
+static void prefetch_spawn(daemon *d, const char *video_id)
+{
+    prefetch_spawn_slot(d, 0, video_id);
+}
+
+/* Warm the stream URL cache for one video id, in the background. If a
+ * different track is already resolving, remember this one and start it as
+ * soon as the worker is free, so Next and Previous both arrive warm. */
+static void prefetch_track_id(daemon *d, const char *video_id)
+{
+    int i;
+    int slot;
 
     if (d->resolver == NULL || d->prefetch == NULL || video_id == NULL ||
         video_id[0] == '\0') {
@@ -759,43 +992,65 @@ static void prefetch_track_id(daemon *d, const char *video_id)
         return;
     }
     (void)pthread_mutex_lock(&d->prefetch_lock);
-    if (strcmp(d->prefetching_id, video_id) == 0) {
+    if (strcmp(d->prefetching_id[0], video_id) == 0 ||
+        strcmp(d->prefetching_id[1], video_id) == 0) {
         (void)pthread_mutex_unlock(&d->prefetch_lock);
         return;
     }
-    (void)snprintf(d->prefetching_id, sizeof(d->prefetching_id), "%s",
-                   video_id);
+    for (i = 0; i < d->prefetch_want_count; i++) {
+        if (strcmp(d->prefetch_want[i], video_id) == 0) {
+            (void)pthread_mutex_unlock(&d->prefetch_lock);
+            return;
+        }
+    }
+    for (slot = 0; slot < 2; slot++) {
+        if (d->prefetching_id[slot][0] == '\0' &&
+            (slot == 0 || d->prefetch2 != NULL)) {
+            (void)snprintf(d->prefetching_id[slot],
+                           sizeof(d->prefetching_id[slot]), "%s", video_id);
+            (void)pthread_mutex_unlock(&d->prefetch_lock);
+            prefetch_spawn_slot(d, slot, video_id);
+            return;
+        }
+    }
+    if (d->prefetch_want_count < 4) {
+        (void)snprintf(d->prefetch_want[d->prefetch_want_count],
+                       sizeof(d->prefetch_want[0]), "%s", video_id);
+        d->prefetch_want_count++;
+    }
     (void)pthread_mutex_unlock(&d->prefetch_lock);
-
-    job = calloc(1, sizeof(*job));
-    if (job == NULL) {
-        return;
-    }
-    job->d = d;
-    (void)snprintf(job->video_id, sizeof(job->video_id), "%s", video_id);
-    if (pthread_create(&thread, NULL, prefetch_main, job) != 0) {
-        free(job);
-        (void)pthread_mutex_lock(&d->prefetch_lock);
-        d->prefetching_id[0] = '\0';
-        (void)pthread_mutex_unlock(&d->prefetch_lock);
-        return;
-    }
-    (void)pthread_detach(thread);
 }
 
-/* Warm the stream URL cache for the track that Next will play. */
+/* Warm both neighbours, so Next and Previous are ready before the click. */
 static void prefetch_next_track(daemon *d)
 {
-    size_t next;
-    const lm_track *track;
+    static const int offsets[] = {1, -1, 2, -2};
+    size_t cur;
+    size_t i;
 
     if (d->display_queue.count == 0) {
         return;
     }
-    next = lm_queue_next_index(&d->display_queue, current_queue_index(d));
-    track = lm_queue_at(&d->display_queue, next);
-    if (track != NULL) {
-        prefetch_track_id(d, track->video_id);
+    cur = current_queue_index(d);
+    for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+        size_t index;
+        const lm_track *track;
+
+        if (offsets[i] > 0) {
+            index = lm_queue_next_index(&d->display_queue, cur);
+            if (offsets[i] == 2) {
+                index = lm_queue_next_index(&d->display_queue, index);
+            }
+        } else {
+            index = lm_queue_prev_index(&d->display_queue, cur);
+            if (offsets[i] == -2) {
+                index = lm_queue_prev_index(&d->display_queue, index);
+            }
+        }
+        track = lm_queue_at(&d->display_queue, index);
+        if (track != NULL && index != cur) {
+            prefetch_track_id(d, track->video_id);
+        }
     }
 }
 
@@ -835,52 +1090,70 @@ static void handle_command(daemon *d, yyjson_val *root)
             prefetch_track_id(d, video_id);
         }
     } else if (strcmp(cmd, "toggle") == 0) {
+        /* The user presses play: keep the restored position, but never pause. */
+        d->resume_pause = 0;
         status = lm_player_toggle(d->player, err);
         if (status != LM_OK) {
             emit_play_error(d, id, has_id, err, NULL);
         }
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "resume") == 0) {
+        d->resume_pause = 0;
         status = lm_player_play(d->player, err);
         if (status != LM_OK) {
             emit_play_error(d, id, has_id, err, NULL);
         }
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "pause") == 0) {
+        d->resume_pause = 0;
         status = lm_player_pause(d->player, err);
         if (status != LM_OK) {
             emit_play_error(d, id, has_id, err, NULL);
         }
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "stop") == 0) {
+        forget_resume(d);
         status = lm_player_stop(d->player, err);
         if (status != LM_OK) {
             emit_play_error(d, id, has_id, err, NULL);
         }
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "next") == 0) {
-        size_t target = lm_queue_next_index(&d->display_queue,
-                                            current_queue_index(d));
+        size_t target;
+        const char *video_id;
+        pthread_mutex_lock(&d->display_lock);
+        target = lm_queue_next_index(&d->display_queue,
+                                     current_queue_index(d));
+        video_id = queue_video_at(d, target);
+        pthread_mutex_unlock(&d->display_lock);
+        forget_resume(d);
         emit_status(d, "Resolving audio...");
+        d->play_generation++;
         status = lm_player_next(d->player, err);
         if (status != LM_OK) {
-            emit_play_error(d, id, has_id, err,
-                            queue_video_at(d, target));
+            emit_play_error(d, id, has_id, err, video_id);
         }
         prefetch_next_track(d);
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "prev") == 0) {
-        size_t target = lm_queue_prev_index(&d->display_queue,
-                                            current_queue_index(d));
+        size_t target;
+        const char *video_id;
+        pthread_mutex_lock(&d->display_lock);
+        target = lm_queue_prev_index(&d->display_queue,
+                                     current_queue_index(d));
+        video_id = queue_video_at(d, target);
+        pthread_mutex_unlock(&d->display_lock);
+        forget_resume(d);
         emit_status(d, "Resolving audio...");
+        d->play_generation++;
         status = lm_player_prev(d->player, err);
         if (status != LM_OK) {
-            emit_play_error(d, id, has_id, err,
-                            queue_video_at(d, target));
+            emit_play_error(d, id, has_id, err, video_id);
         }
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "seek") == 0) {
         int64_t position = lm_json_get_i64(root, "position_ms", 0);
+        forget_resume(d);
         status = lm_player_seek(d->player, position, err);
         if (status != LM_OK) {
             emit_play_error(d, id, has_id, err, NULL);
@@ -942,8 +1215,11 @@ static void *tick_thread(void *arg)
                 if (d->resume_ms > 0) {
                     (void)lm_player_seek(d->player, d->resume_ms, err);
                 }
-                (void)lm_player_pause(d->player, err);
+                if (d->resume_pause) {
+                    (void)lm_player_pause(d->player, err);
+                }
                 d->resume_pending = 0;
+                d->resume_pause = 0;
             }
             lm_player_state_free(&state);
         }
@@ -1003,6 +1279,10 @@ static lm_status setup_daemon(daemon *d, char err[LM_ERR_BUF])
                                     prefetch_err) != LM_OK) {
             d->prefetch = NULL;
         }
+        if (lm_stream_resolver_open(&d->prefetch2, &cfg, d->cookies_path,
+                                    prefetch_err) != LM_OK) {
+            d->prefetch2 = NULL;
+        }
     }
     lm_innertube_config_free(&cfg);
     if (status != LM_OK) {
@@ -1017,6 +1297,13 @@ static lm_status setup_daemon(daemon *d, char err[LM_ERR_BUF])
     if (status != LM_OK) {
         lm_innertube_config_free(&cfg);
         return status;
+    }
+    {
+        char search_err[LM_ERR_BUF] = "";
+        /* A private client means a search can never race a queue lookup. */
+        if (lm_innertube_open(&d->search_client, &cfg, search_err) != LM_OK) {
+            d->search_client = NULL;
+        }
     }
     if (lm_suggest_open(&d->suggest, &cfg, err) != LM_OK) {
         /* Suggestions are a convenience; search and playback still work. */
@@ -1061,6 +1348,10 @@ static void teardown_daemon(daemon *d)
         lm_stream_resolver_close(d->prefetch);
         d->prefetch = NULL;
     }
+    if (d->prefetch2 != NULL) {
+        lm_stream_resolver_close(d->prefetch2);
+        d->prefetch2 = NULL;
+    }
     if (d->resolver != NULL) {
         lm_stream_resolver_close(d->resolver);
         d->resolver = NULL;
@@ -1069,13 +1360,62 @@ static void teardown_daemon(daemon *d)
         lm_suggest_close(d->suggest);
         d->suggest = NULL;
     }
+    if (d->search_client != NULL) {
+        lm_innertube_close(d->search_client);
+        d->search_client = NULL;
+    }
     if (d->client != NULL) {
         lm_innertube_close(d->client);
         d->client = NULL;
     }
 }
 
-int main(void)
+/* The backend is a small TCP server on the loopback interface. The GUI
+ * connects, sends one JSON command per line, and reads one JSON event per
+ * line. No files, no pipes: other local tools can use the same port. */
+static int open_listener(void)
+{
+    int fd;
+    int yes = 1;
+    struct sockaddr_in addr;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(0x7f000001u); /* 127.0.0.1 */
+    addr.sin_port = htons(SERVER_PORT);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(fd, 4) != 0) {
+        (void)fprintf(stderr, "[server] cannot use 127.0.0.1:%d: %s\n",
+                      SERVER_PORT, strerror(errno));
+        (void)close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int accept_client(int listen_fd)
+{
+    fd_set set;
+    struct timeval timeout;
+    int ready;
+
+    FD_ZERO(&set);
+    FD_SET(listen_fd, &set);
+    timeout.tv_sec = SERVER_ACCEPT_TIMEOUT_S;
+    timeout.tv_usec = 0;
+    ready = select(listen_fd + 1, &set, NULL, NULL, &timeout);
+    if (ready <= 0) {
+        return -1;
+    }
+    return accept(listen_fd, NULL, NULL);
+}
+
+int main(int argc, char **argv)
 {
     daemon d;
     char *line = NULL;
@@ -1083,6 +1423,20 @@ int main(void)
     ssize_t line_len;
     char err[LM_ERR_BUF] = "";
     lm_status status;
+    int listen_fd = -1;
+    int client_fd = -1;
+    FILE *input = NULL;
+    int use_tcp = 1;
+
+    /* The old C GUI launches litemusic-daemon and talks over pipes. Keep
+     * that path working; the new litemusic-server listens on TCP. */
+    if (argc > 0 && argv[0] != NULL) {
+        const char *name = strrchr(argv[0], '/');
+        name = name != NULL ? name + 1 : argv[0];
+        if (strcmp(name, "litemusic-daemon") == 0) {
+            use_tcp = 0;
+        }
+    }
 
     memset(&d, 0, sizeof(d));
     lm_queue_init(&d.display_queue);
@@ -1090,17 +1444,67 @@ int main(void)
     pthread_mutex_init(&d.out_lock, NULL);
     pthread_mutex_init(&d.state_lock, NULL);
     pthread_mutex_init(&d.prefetch_lock, NULL);
+    pthread_mutex_init(&d.search_lock, NULL);
+    pthread_mutex_init(&d.display_lock, NULL);
+    pthread_cond_init(&d.search_cond, NULL);
     atomic_init(&d.stop, 0);
     (void)signal(SIGPIPE, SIG_IGN);
 
     setup_paths(&d);
+
+    if (!use_tcp) {
+        input = stdin;
+    } else {
+        /* Listen first, so the GUI can connect while the audio starts. */
+        listen_fd = open_listener();
+        if (listen_fd < 0) {
+            teardown_daemon(&d);
+            lm_queue_free(&d.display_queue);
+            return 1;
+        }
+        (void)fprintf(stderr, "[server] listening on 127.0.0.1:%d\n",
+                      SERVER_PORT);
+        client_fd = accept_client(listen_fd);
+        (void)close(listen_fd);
+        if (client_fd < 0) {
+            (void)fprintf(stderr, "[server] no GUI connected in time\n");
+            teardown_daemon(&d);
+            lm_queue_free(&d.display_queue);
+            return 1;
+        }
+        {
+            int yes = 1;
+            (void)setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &yes,
+                             sizeof(yes));
+        }
+        /* stdout now writes straight to the client socket. */
+        if (dup2(client_fd, STDOUT_FILENO) < 0) {
+            (void)close(client_fd);
+            teardown_daemon(&d);
+            lm_queue_free(&d.display_queue);
+            return 1;
+        }
+        input = fdopen(client_fd, "r");
+        if (input == NULL) {
+            (void)close(client_fd);
+            teardown_daemon(&d);
+            lm_queue_free(&d.display_queue);
+            return 1;
+        }
+    }
+
     status = setup_daemon(&d, err);
     if (status != LM_OK) {
         emit_error(&d, 0, 0, "startup", err, NULL);
+        if (use_tcp) {
+            (void)fclose(input);
+        }
         teardown_daemon(&d);
         lm_queue_free(&d.display_queue);
+        pthread_mutex_destroy(&d.prefetch_lock);
         pthread_mutex_destroy(&d.state_lock);
         pthread_mutex_destroy(&d.out_lock);
+        pthread_mutex_destroy(&d.display_lock);
         return 1;
     }
 
@@ -1119,8 +1523,15 @@ int main(void)
     }
     d.tick_started = 1;
 
+    if (pthread_create(&d.search_thread, NULL, search_thread_main, &d) != 0) {
+        /* Search still works on the command thread without the worker. */
+        d.search_started = 0;
+    } else {
+        d.search_started = 1;
+    }
+
     while (!atomic_load(&d.stop) &&
-           (line_len = getline(&line, &line_cap, stdin)) >= 0) {
+           (line_len = getline(&line, &line_cap, input)) >= 0) {
         lm_json doc;
         yyjson_val *root;
 
@@ -1149,14 +1560,31 @@ int main(void)
     }
 
     free(line);
+    if (use_tcp) {
+        (void)fclose(input);
+    }
     atomic_store(&d.stop, 1);
     if (d.tick_started) {
         (void)pthread_join(d.tick_thread, NULL);
     }
+    if (d.search_started) {
+        (void)pthread_mutex_lock(&d.search_lock);
+        d.search_stop = 1;
+        (void)pthread_cond_signal(&d.search_cond);
+        (void)pthread_mutex_unlock(&d.search_lock);
+        (void)pthread_join(d.search_thread, NULL);
+        d.search_started = 0;
+    }
     teardown_daemon(&d);
     lm_queue_free(&d.display_queue);
+    for (int i = 0; i < d.search_cache_count; i++) {
+        lm_queue_free(&d.search_cache[i].results);
+    }
     lm_player_state_free(&d.last_state);
     pthread_mutex_destroy(&d.state_lock);
     pthread_mutex_destroy(&d.out_lock);
+    pthread_mutex_destroy(&d.display_lock);
+    pthread_cond_destroy(&d.search_cond);
+    pthread_mutex_destroy(&d.search_lock);
     return 0;
 }

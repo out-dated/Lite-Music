@@ -16,6 +16,14 @@
     "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " \
     "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+/* The VISIONOS client returns direct audio URLs without a cipher, a PO token
+ * or a sign-in. The old ANDROID_VR client stopped receiving stream URLs, so
+ * this is the player identity. (Mechanic taken from the LiMusic project.) */
+#define LM_VISIONOS_UA \
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " \
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 " \
+    "Safari/605.1.15"
+
 static lm_status set_all(lm_innertube_config *cfg, const char *client_name,
                          const char *client_version, const char *api_key,
                          const char *user_agent, const char *hl, const char *gl,
@@ -67,10 +75,10 @@ lm_status lm_innertube_config_init_vr(lm_innertube_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->timeout_ms = 15000;
     cfg->max_body_bytes = 4u * 1024u * 1024u;
-    cfg->android_sdk_version = 32;
-    return set_all(cfg, "ANDROID_VR", "1.60.19", LM_INNERTUBE_KEY,
-                   LM_INNERTUBE_UA, "en", "US", "Android", "12", "Oculus",
-                   "Quest 3");
+    cfg->android_sdk_version = 0; /* visionOS is not Android */
+    return set_all(cfg, "VISIONOS", "0.1", LM_INNERTUBE_KEY,
+                   LM_VISIONOS_UA, "en", "US", "visionOS",
+                   "1.3.21O771", "Apple", "RealityDevice14,1");
 }
 
 void lm_innertube_config_free(lm_innertube_config *cfg)

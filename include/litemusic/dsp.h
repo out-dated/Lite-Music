@@ -5,6 +5,7 @@
  * audio filter chain ("af" property):
  *   - gain_db      -> volume=<n>dB
  *   - bass_db      -> bass=g=<n>
+ *   - treble_db    -> treble=g=<n>
  *   - normalize    -> loudnorm=I=-14:TP=-1.5:LRA=11
  *   - pitch        -> aresample/asetrate/atempo (duration kept)
  * Playback speed is not part of the chain: mpv has a "speed" property.
@@ -24,6 +25,7 @@
 
 typedef struct lm_dsp_settings {
     double bass_db;      /* -12..12, 0 is neutral */
+    double treble_db;    /* -12..12, 0 is neutral */
     double gain_db;      /* -12..12 preamp */
     int normalize;       /* 0 off, 1 loudness normalization */
     double speed;        /* 0.75..1.5, 1.0 normal */

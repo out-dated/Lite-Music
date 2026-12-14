@@ -43,6 +43,9 @@ void lm_dsp_clamp(lm_dsp_settings *settings)
     if (!isfinite(settings->bass_db)) {
         settings->bass_db = 0.0;
     }
+    if (!isfinite(settings->treble_db)) {
+        settings->treble_db = 0.0;
+    }
     if (!isfinite(settings->gain_db)) {
         settings->gain_db = 0.0;
     }
@@ -51,6 +54,9 @@ void lm_dsp_clamp(lm_dsp_settings *settings)
     }
     settings->bass_db = clamp_double(settings->bass_db, -LM_DSP_BASS_RANGE,
                                      LM_DSP_BASS_RANGE);
+    settings->treble_db = clamp_double(settings->treble_db,
+                                       -LM_DSP_BASS_RANGE,
+                                       LM_DSP_BASS_RANGE);
     settings->gain_db = clamp_double(settings->gain_db, -LM_DSP_GAIN_RANGE,
                                      LM_DSP_GAIN_RANGE);
     settings->speed = clamp_double(settings->speed, LM_DSP_SPEED_MIN,
@@ -77,8 +83,8 @@ int lm_dsp_build_af(const lm_dsp_settings *settings, char *buf, size_t size)
     }
     /* Non-finite values are a programming error; refuse to hand mpv a
      * filter chain such as "bass=g=nan". */
-    if (!isfinite(settings->bass_db) || !isfinite(settings->gain_db) ||
-        !isfinite(settings->speed)) {
+    if (!isfinite(settings->bass_db) || !isfinite(settings->treble_db) ||
+        !isfinite(settings->gain_db) || !isfinite(settings->speed)) {
         return -1;
     }
     buf[0] = '\0';
@@ -95,6 +101,15 @@ int lm_dsp_build_af(const lm_dsp_settings *settings, char *buf, size_t size)
     if (settings->bass_db != 0.0) {
         written = snprintf(chain + used, sizeof(chain) - used, "%sbass=g=%.2f",
                            used > 0 ? "," : "", settings->bass_db);
+        if (written < 0 || (size_t)written >= sizeof(chain) - used) {
+            return -1;
+        }
+        used += (size_t)written;
+    }
+    if (settings->treble_db != 0.0) {
+        written = snprintf(chain + used, sizeof(chain) - used,
+                           "%streble=g=%.2f", used > 0 ? "," : "",
+                           settings->treble_db);
         if (written < 0 || (size_t)written >= sizeof(chain) - used) {
             return -1;
         }
@@ -204,6 +219,7 @@ lm_status lm_dsp_save(const lm_dsp_settings *settings, const char *path,
         return LM_ERR_IO;
     }
     (void)fprintf(file, "bass_db=%.2f\n", settings->bass_db);
+    (void)fprintf(file, "treble_db=%.2f\n", settings->treble_db);
     (void)fprintf(file, "gain_db=%.2f\n", settings->gain_db);
     (void)fprintf(file, "normalize=%d\n", settings->normalize);
     (void)fprintf(file, "speed=%.3f\n", settings->speed);
@@ -256,6 +272,8 @@ lm_status lm_dsp_load(lm_dsp_settings *settings, const char *path,
         }
         if (strcmp(line, "bass_db") == 0) {
             settings->bass_db = number;
+        } else if (strcmp(line, "treble_db") == 0) {
+            settings->treble_db = number;
         } else if (strcmp(line, "gain_db") == 0) {
             settings->gain_db = number;
         } else if (strcmp(line, "normalize") == 0) {
@@ -286,10 +304,12 @@ void lm_dsp_preset(lm_dsp_settings *settings, int preset)
     switch (preset) {
     case 1: /* Bass Boost */
         settings->bass_db = 6.0;
+        settings->treble_db = 1.0;
         settings->gain_db = -2.0;
         break;
     case 2: /* Vocal */
         settings->bass_db = -3.0;
+        settings->treble_db = 2.0;
         settings->gain_db = 2.0;
         break;
     case 3: /* Normalized */

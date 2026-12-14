@@ -24,7 +24,10 @@ async fn main() -> Result<()> {
             .with_min_inner_size([920.0, 640.0])
             .with_title("Lite Music")
             .with_transparent(true)
-            .with_fullsize_content_view(true),
+            .with_fullsize_content_view(true)
+            // The app draws its own header. Hide the native title text so the
+            // two headers never sit on top of each other.
+            .with_title_shown(false),
         ..Default::default()
     };
 

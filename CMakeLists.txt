@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(LiteMusic VERSION 0.1.0 LANGUAGES C)
+# The app targets macOS 10.15 (Catalina) and newer.
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+endif()
+
+project(LiteMusic VERSION 0.5.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -152,8 +157,14 @@ target_link_libraries(litemusic-cli PRIVATE litemusic_net)
 target_compile_options(litemusic-cli PRIVATE ${LITEMUSIC_WARNINGS})
 
 # ---------------------------------------------------------------------------
-# litemusic-daemon: headless JSON bridge used by the Tauri desktop UI.
+# litemusic-server: local JSON server on 127.0.0.1:52023. Search, metadata,
+# stream resolving and playback live here; the GUI only asks and streams.
+# litemusic-daemon stays as an alias for older launchers.
 # ---------------------------------------------------------------------------
+add_executable(litemusic-server src/desktop/daemon.c)
+target_link_libraries(litemusic-server PRIVATE litemusic_audio litemusic_player)
+target_compile_options(litemusic-server PRIVATE ${LITEMUSIC_WARNINGS})
+
 add_executable(litemusic-daemon src/desktop/daemon.c)
 target_link_libraries(litemusic-daemon PRIVATE litemusic_audio litemusic_player)
 target_compile_options(litemusic-daemon PRIVATE ${LITEMUSIC_WARNINGS})

@@ -194,6 +194,13 @@ bool lm_json_get_bool(yyjson_val *root, const char *path, bool def)
     if (yyjson_is_bool(value)) {
         return yyjson_get_bool(value);
     }
+    /* Small integer flags are common on the wire ("normalize":1). */
+    if (yyjson_is_int(value)) {
+        return yyjson_get_sint(value) != 0;
+    }
+    if (yyjson_is_uint(value)) {
+        return yyjson_get_uint(value) != 0;
+    }
     return def;
 }
 

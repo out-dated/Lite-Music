@@ -67,7 +67,13 @@ pub fn install_window_glass(cc: &eframe::CreationContext<'_>) -> bool {
         let _: () = objc2::msg_send![layer, setBackgroundColor: nil];
 
         // Frosted glass: Core Animation blurs whatever is behind the layer.
-        // Any failure here only means a sharper wallpaper; the app still runs.
+        // This blur repaints the whole window on every frame and makes the app
+        // slow, so it is off by default. The painted backdrop gives the frost
+        // instead. Set LITEMUSIC_NATIVE_BLUR=1 to turn it back on.
+        if std::env::var_os("LITEMUSIC_NATIVE_BLUR").is_none() {
+            eprintln!("[glass] transparent window installed (painted frost)");
+            return false;
+        }
         if let Some(filter_cls) = objc2::runtime::AnyClass::get(c"CIFilter") {
             let blur_name = objc2_foundation::NSString::from_str("CIGaussianBlur");
             let filter: *mut objc2::runtime::AnyObject =
@@ -76,7 +82,7 @@ pub fn install_window_glass(cc: &eframe::CreationContext<'_>) -> bool {
                 if let Some(number_cls) = objc2::runtime::AnyClass::get(c"NSNumber") {
                     let radius_key = objc2_foundation::NSString::from_str("inputRadius");
                     let radius: *mut objc2::runtime::AnyObject =
-                        objc2::msg_send![number_cls, numberWithDouble: 38.0f64];
+                        objc2::msg_send![number_cls, numberWithDouble: 26.0f64];
                     let _: () = objc2::msg_send![filter, setValue: radius, forKey: &*radius_key];
                 }
                 if let Some(array_cls) = objc2::runtime::AnyClass::get(c"NSArray") {

@@ -14,15 +14,23 @@ pub enum ThemeId {
     Paper,
     Ember,
     Forest,
+    Frost,
+    FrostDark,
+    Glacier,
+    Noir,
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 5] = [
+    pub const ALL: [ThemeId; 9] = [
         ThemeId::Midnight,
         ThemeId::Graphite,
         ThemeId::Paper,
         ThemeId::Ember,
         ThemeId::Forest,
+        ThemeId::Frost,
+        ThemeId::FrostDark,
+        ThemeId::Glacier,
+        ThemeId::Noir,
     ];
 
     pub fn name(self) -> &'static str {
@@ -32,6 +40,10 @@ impl ThemeId {
             ThemeId::Paper => "Paper",
             ThemeId::Ember => "Ember",
             ThemeId::Forest => "Forest",
+            ThemeId::Frost => "White Frost",
+            ThemeId::FrostDark => "Frost Night",
+            ThemeId::Glacier => "Glacier",
+            ThemeId::Noir => "Noir",
         }
     }
 
@@ -42,7 +54,24 @@ impl ThemeId {
             ThemeId::Paper => "Daylight alabaster frost",
             ThemeId::Ember => "Espresso & burnished amber",
             ThemeId::Forest => "Spruce dark & jade tint",
+            ThemeId::Frost => "Bright milk glass & iced blue",
+            ThemeId::FrostDark => "Dark smoke glass & glacier blue",
+            ThemeId::Glacier => "Pale ice glass & steel blue",
+            ThemeId::Noir => "Black glass & silver light",
         }
+    }
+
+    /// The matching palette in the other brightness. Used by the quick switch.
+    pub fn counterpart(self) -> ThemeId {
+        match self {
+            ThemeId::Frost | ThemeId::Glacier | ThemeId::Paper => ThemeId::FrostDark,
+            ThemeId::FrostDark | ThemeId::Noir => ThemeId::Frost,
+            _ => ThemeId::Frost,
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(self, ThemeId::Frost | ThemeId::Glacier | ThemeId::Paper)
     }
 }
 
@@ -54,6 +83,10 @@ pub struct GuiConfig {
     pub reduce_motion: bool,
     pub dynamic_artwork_tint: bool,
     pub queue_open: bool,
+    /// Folder on disk that holds the user's own audio files.
+    pub music_folder: Option<String>,
+    /// Recommended feed built from listening history.
+    pub feed_enabled: bool,
 }
 
 impl Default for GuiConfig {
@@ -64,6 +97,8 @@ impl Default for GuiConfig {
             reduce_motion: false,
             dynamic_artwork_tint: true,
             queue_open: true,
+            music_folder: None,
+            feed_enabled: true,
         }
     }
 }
@@ -242,6 +277,102 @@ impl ThemeTokens {
                 warning: Color32::from_rgb(231, 198, 107),
                 danger: Color32::from_rgb(252, 124, 132),
                 grain_alpha: 4,
+            },
+            ThemeId::Frost => Self {
+                dark: false,
+                bg_top: Color32::from_rgb(250, 252, 255),
+                bg_bottom: Color32::from_rgb(233, 241, 250),
+                bg_ambient: Color32::from_rgb(202, 218, 240),
+                glass_base: Color32::from_rgba_unmultiplied(255, 255, 255, 112),
+                glass_elevated: Color32::from_rgba_unmultiplied(255, 255, 255, 158),
+                glass_recessed: Color32::from_rgba_unmultiplied(240, 246, 253, 88),
+                glass_sheen_top: Color32::from_rgba_unmultiplied(255, 255, 255, 148),
+                rim_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+                border: Color32::from_rgba_unmultiplied(56, 86, 122, 32),
+                border_strong: Color32::from_rgba_unmultiplied(56, 86, 122, 62),
+                shadow: Color32::from_rgba_unmultiplied(70, 92, 122, 34),
+                text: Color32::from_rgb(26, 35, 50),
+                text_dim: Color32::from_rgb(88, 104, 126),
+                text_faint: Color32::from_rgb(140, 154, 176),
+                accent: Color32::from_rgb(58, 122, 210),
+                accent_soft: Color32::from_rgba_unmultiplied(58, 122, 210, 30),
+                accent_border: Color32::from_rgba_unmultiplied(58, 122, 210, 115),
+                success: Color32::from_rgb(18, 132, 96),
+                warning: Color32::from_rgb(160, 112, 18),
+                danger: Color32::from_rgb(198, 64, 84),
+                grain_alpha: 2,
+            },
+            ThemeId::FrostDark => Self {
+                dark: true,
+                bg_top: Color32::from_rgb(12, 18, 28),
+                bg_bottom: Color32::from_rgb(20, 30, 44),
+                bg_ambient: Color32::from_rgb(44, 78, 116),
+                glass_base: Color32::from_rgba_unmultiplied(28, 40, 56, 62),
+                glass_elevated: Color32::from_rgba_unmultiplied(38, 54, 74, 76),
+                glass_recessed: Color32::from_rgba_unmultiplied(18, 27, 39, 50),
+                glass_sheen_top: Color32::from_rgba_unmultiplied(226, 240, 255, 30),
+                rim_highlight: Color32::from_rgba_unmultiplied(226, 242, 255, 150),
+                border: Color32::from_rgba_unmultiplied(210, 232, 255, 48),
+                border_strong: Color32::from_rgba_unmultiplied(214, 236, 255, 86),
+                shadow: Color32::from_rgba_unmultiplied(2, 6, 12, 95),
+                text: Color32::from_rgb(240, 247, 255),
+                text_dim: Color32::from_rgb(176, 194, 218),
+                text_faint: Color32::from_rgb(124, 146, 176),
+                accent: Color32::from_rgb(126, 196, 255),
+                accent_soft: Color32::from_rgba_unmultiplied(126, 196, 255, 44),
+                accent_border: Color32::from_rgba_unmultiplied(126, 196, 255, 132),
+                success: Color32::from_rgb(92, 216, 176),
+                warning: Color32::from_rgb(240, 200, 118),
+                danger: Color32::from_rgb(248, 126, 146),
+                grain_alpha: 3,
+            },
+            ThemeId::Glacier => Self {
+                dark: false,
+                bg_top: Color32::from_rgb(246, 250, 255),
+                bg_bottom: Color32::from_rgb(224, 237, 250),
+                bg_ambient: Color32::from_rgb(186, 208, 236),
+                glass_base: Color32::from_rgba_unmultiplied(255, 255, 255, 122),
+                glass_elevated: Color32::from_rgba_unmultiplied(255, 255, 255, 168),
+                glass_recessed: Color32::from_rgba_unmultiplied(236, 245, 254, 96),
+                glass_sheen_top: Color32::from_rgba_unmultiplied(255, 255, 255, 156),
+                rim_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 238),
+                border: Color32::from_rgba_unmultiplied(48, 80, 118, 34),
+                border_strong: Color32::from_rgba_unmultiplied(48, 80, 118, 66),
+                shadow: Color32::from_rgba_unmultiplied(60, 86, 120, 34),
+                text: Color32::from_rgb(20, 32, 48),
+                text_dim: Color32::from_rgb(74, 94, 120),
+                text_faint: Color32::from_rgb(126, 144, 168),
+                accent: Color32::from_rgb(36, 108, 176),
+                accent_soft: Color32::from_rgba_unmultiplied(36, 108, 176, 28),
+                accent_border: Color32::from_rgba_unmultiplied(36, 108, 176, 112),
+                success: Color32::from_rgb(16, 126, 100),
+                warning: Color32::from_rgb(152, 106, 16),
+                danger: Color32::from_rgb(190, 56, 76),
+                grain_alpha: 2,
+            },
+            ThemeId::Noir => Self {
+                dark: true,
+                bg_top: Color32::from_rgb(6, 6, 8),
+                bg_bottom: Color32::from_rgb(12, 12, 16),
+                bg_ambient: Color32::from_rgb(48, 48, 56),
+                glass_base: Color32::from_rgba_unmultiplied(18, 18, 22, 62),
+                glass_elevated: Color32::from_rgba_unmultiplied(30, 30, 36, 78),
+                glass_recessed: Color32::from_rgba_unmultiplied(12, 12, 16, 52),
+                glass_sheen_top: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                rim_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 168),
+                border: Color32::from_rgba_unmultiplied(255, 255, 255, 50),
+                border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 92),
+                shadow: Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+                text: Color32::from_rgb(248, 248, 250),
+                text_dim: Color32::from_rgb(182, 182, 190),
+                text_faint: Color32::from_rgb(128, 128, 138),
+                accent: Color32::from_rgb(226, 230, 240),
+                accent_soft: Color32::from_rgba_unmultiplied(226, 230, 240, 34),
+                accent_border: Color32::from_rgba_unmultiplied(226, 230, 240, 120),
+                success: Color32::from_rgb(130, 220, 178),
+                warning: Color32::from_rgb(232, 200, 130),
+                danger: Color32::from_rgb(244, 130, 140),
+                grain_alpha: 3,
             },
         }
     }

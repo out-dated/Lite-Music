@@ -22,6 +22,19 @@
 
 #include "litemusic/status.h"
 
+/* Why a resolve failed. Drives the fallback chain and the UI message. */
+typedef enum {
+    LM_YTDLP_ERR_NONE = 0,      /* not an error */
+    LM_YTDLP_ERR_LOGIN,         /* "Sign in to confirm you're not a bot" */
+    LM_YTDLP_ERR_AGE,           /* age-restricted; needs cookies */
+    LM_YTDLP_ERR_MISSING,       /* video gone / private */
+    LM_YTDLP_ERR_TRANSIENT      /* network, format, anything else */
+} lm_ytdlp_error_kind;
+
+/* Classify a yt-dlp error message. Never returns LM_YTDLP_ERR_NONE for a
+ * non-empty string that came from a failed run. */
+lm_ytdlp_error_kind lm_ytdlp_error_kind_of(const char *message);
+
 /* 1 when a yt-dlp program was found, 0 otherwise. */
 int lm_ytdlp_available(void);
 

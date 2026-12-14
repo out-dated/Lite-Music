@@ -1,5 +1,7 @@
 //! Core application state, daemon event loop, keyboard shortcuts, and frame orchestration.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -44,6 +46,14 @@ pub struct LiteMusicApp {
     pub suggestions: Option<SuggestData>,
     pub selected_index: usize,
     pub recent_tracks: Vec<Track>,
+
+    // Feed from listening habits, and the user's local music folder
+    pub feed: Vec<Track>,
+    pub feed_state: SearchState,
+    pub(crate) feed_seeds: HashSet<String>,
+    pub(crate) feed_requested: bool,
+    pub local_tracks: Vec<Track>,
+    pub local_state: SearchState,
 
     // DSP & Preferences
     pub dsp_open: bool,
@@ -104,6 +114,12 @@ impl LiteMusicApp {
             suggestions: None,
             selected_index: 0,
             recent_tracks: load_history(),
+            feed: load_feed_cache(),
+            feed_state: SearchState::Idle,
+            feed_seeds: HashSet::new(),
+            feed_requested: false,
+            local_tracks: Vec::new(),
+            local_state: SearchState::Idle,
             dsp_open: false,
             dsp: DspSettings::default(),
             prefs_open: false,
@@ -141,11 +157,119 @@ impl LiteMusicApp {
             app.toast(ToastKind::Error, format!("Backend unavailable: {bridge_error}"));
         }
 
+        // Local folders load from the disk quickly, so the list is ready on
+        // the first frame with no network wait.
+        app.scan_local_folder(&cc.egui_ctx);
+
         app
     }
 
     pub fn theme(&self) -> ThemeTokens {
         ThemeTokens::for_id(self.config.theme)
+    }
+
+    /// Ask the server for songs near the listening history. Two seeds are
+    /// enough: each suggest answer holds a full row of related songs.
+    pub fn request_feed(&mut self) {
+        if !self.config.feed_enabled || self.feed_requested {
+            return;
+        }
+        if self.recent_tracks.is_empty() {
+            return;
+        }
+        let mut seeds: Vec<String> = Vec::new();
+        for track in self.recent_tracks.iter().take(2) {
+            let seed = format!("{} {}", track.display_title(), track.display_artists());
+            if seed.trim().len() > 3 {
+                seeds.push(seed);
+            }
+        }
+        if seeds.is_empty() {
+            return;
+        }
+        self.feed_requested = true;
+        self.feed_state = SearchState::Loading;
+        for seed in seeds {
+            self.feed_seeds.insert(seed.clone());
+            let _ = self.daemon.send(DaemonCommand::Suggest { query: seed });
+        }
+    }
+
+    /// True when this suggest answer belongs to the feed, not to the search box.
+    pub fn is_feed_answer(&self, query: &str) -> bool {
+        self.feed_seeds.contains(query.trim())
+    }
+
+    pub fn absorb_feed_answer(&mut self, ctx: &egui::Context, tracks: Vec<Track>) {
+        let recent: HashSet<&str> = self
+            .recent_tracks
+            .iter()
+            .map(|t| t.video_id.as_str())
+            .collect();
+        let mut added = 0usize;
+        for track in tracks {
+            if self.feed.iter().any(|t| t.video_id == track.video_id)
+                || recent.contains(track.video_id.as_str())
+            {
+                continue;
+            }
+            self.media.ensure_artwork(ctx, &track);
+            self.feed.push(track);
+            added += 1;
+            if self.feed.len() >= 14 {
+                break;
+            }
+        }
+        if added > 0 {
+            self.feed_state = SearchState::Ready;
+            save_feed_cache(&self.feed);
+        }
+    }
+
+    /// Read the configured music folder and turn the audio files into tracks.
+    pub fn scan_local_folder(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.config.music_folder.clone() else {
+            self.local_tracks.clear();
+            self.local_state = SearchState::Idle;
+            return;
+        };
+        let root = PathBuf::from(&folder);
+        if !root.is_dir() {
+            self.local_tracks.clear();
+            self.local_state = SearchState::Error;
+            return;
+        }
+        self.local_state = SearchState::Loading;
+        self.local_tracks = scan_audio_folder(&root, 400);
+        self.local_state = if self.local_tracks.is_empty() {
+            SearchState::Error
+        } else {
+            SearchState::Ready
+        };
+        for track in self.local_tracks.iter().take(8) {
+            self.media.ensure_artwork(ctx, track);
+        }
+    }
+
+    /// Native macOS folder chooser. Returns None when the user cancels.
+    pub fn choose_music_folder(&mut self, ctx: &egui::Context) -> Option<String> {
+        let output = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg("POSIX path of (choose folder with prompt \"Choose your music folder\")")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() {
+            return None;
+        }
+        let path = path.trim_end_matches('/').to_string();
+        self.config.music_folder = Some(path.clone());
+        self.config.save();
+        self.scan_local_folder(ctx);
+        Some(path)
     }
 
     pub fn toast(&mut self, kind: ToastKind, message: impl Into<String>) {
@@ -165,6 +289,8 @@ impl LiteMusicApp {
                 DaemonEvent::Ready { .. } => {
                     self.bridge_state = BridgeState::Online;
                     self.bridge_error.clear();
+                    // Build the feed as soon as the engine can answer.
+                    self.request_feed();
                 }
                 DaemonEvent::Snapshot {
                     status,
@@ -237,6 +363,10 @@ impl LiteMusicApp {
                     queries,
                     tracks,
                 } => {
+                    if self.is_feed_answer(&query) {
+                        self.absorb_feed_answer(ctx, tracks);
+                        continue;
+                    }
                     let q_trim = query.trim();
                     let input_trim = self.search_query.trim();
                     if q_trim.eq_ignore_ascii_case(input_trim)
@@ -343,6 +473,16 @@ impl LiteMusicApp {
 
     fn record_recent_track(&mut self, track: &Track) {
         if track.video_id.is_empty() {
+            return;
+        }
+        // The server sends a snapshot 4 times a second. Write history only
+        // when the song really changes, not on every tick.
+        if self
+            .recent_tracks
+            .first()
+            .map(|t| t.video_id == track.video_id)
+            .unwrap_or(false)
+        {
             return;
         }
         self.recent_tracks.retain(|t| t.video_id != track.video_id);
@@ -592,6 +732,117 @@ fn save_history(tracks: &[Track]) {
     if let Ok(text) = serde_json::to_string_pretty(tracks) {
         let _ = std::fs::write(path, text);
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FeedCache {
+    at: u64,
+    tracks: Vec<Track>,
+}
+
+fn feed_path() -> Option<PathBuf> {
+    crate::model::config_dir().map(|dir| dir.join("feed.json"))
+}
+
+/// The last feed is drawn at once on start, so the window never waits for the
+/// network. It is refreshed in the background when it is older than 4 hours.
+fn load_feed_cache() -> Vec<Track> {
+    let Some(path) = feed_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<FeedCache>(&text)
+        .ok()
+        .filter(|cache| cache.at > 0)
+        .map(|cache| cache.tracks)
+        .unwrap_or_default()
+}
+
+fn save_feed_cache(tracks: &[Track]) {
+    let Some(path) = feed_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache = FeedCache {
+        at,
+        tracks: tracks.to_vec(),
+    };
+    if let Ok(text) = serde_json::to_string(&cache) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// Walk the folder and collect audio files as playable tracks. The video id
+/// carries a "file:" prefix, so the server plays the path from disk.
+fn scan_audio_folder(root: &Path, max: usize) -> Vec<Track> {
+    const AUDIO_EXT: [&str; 9] = [
+        "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus",
+    ];
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>, max: usize) {
+        if depth > 4 || out.len() >= max {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items {
+            if out.len() >= max {
+                return;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, depth + 1, out, max);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if AUDIO_EXT.contains(&ext.as_str()) {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                out.push((name, path));
+            }
+        }
+    }
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    walk(root, 0, &mut files, max);
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    files
+        .into_iter()
+        .map(|(name, path)| {
+            let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+            let title = stem
+                .split_once(" - ")
+                .map(|(artist, song)| (song.trim().to_string(), artist.trim().to_string()))
+                .unwrap_or_else(|| (stem.trim().to_string(), String::new()));
+            Track {
+                video_id: format!("file:{}", path.display()),
+                title: Some(title.0),
+                artists: if title.1.is_empty() {
+                    Some("Local file".to_string())
+                } else {
+                    Some(title.1)
+                },
+                album: None,
+                thumbnail_url: None,
+                duration_ms: 0,
+            }
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

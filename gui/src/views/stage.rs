@@ -110,10 +110,20 @@ fn render_browsing_stage(
             ui.vertical(|ui| {
                 render_hero_card(app, ui, theme);
                 ui.add_space(12.0);
+                if app.config.feed_enabled
+                    && (!app.feed.is_empty() || app.feed_state == SearchState::Loading)
+                {
+                    render_feed_strip(app, ui, theme);
+                    ui.add_space(10.0);
+                }
                 if !app.recent_tracks.is_empty() {
                     render_recent_strip(app, ui, theme);
-                } else {
+                } else if app.feed.is_empty() {
                     render_discovery_strip(app, ui, theme);
+                }
+                if !app.local_tracks.is_empty() {
+                    ui.add_space(10.0);
+                    render_local_strip(app, ui, theme);
                 }
             });
         });
@@ -541,6 +551,192 @@ fn render_recent_strip(app: &mut LiteMusicApp, ui: &mut egui::Ui, theme: &ThemeT
                     },
                 );
             }
+        },
+    );
+}
+
+/// Cards in one even row. Every card gets the same width, so nothing overlaps.
+fn render_card_row(
+    app: &mut LiteMusicApp,
+    ui: &mut egui::Ui,
+    theme: &ThemeTokens,
+    id_prefix: &'static str,
+    tracks: &[Track],
+) {
+    let avail_w = ui.available_width();
+    let gap = 10.0;
+    let cols = tracks.len().max(1) as f32;
+    let card_w = ((avail_w - gap * (cols - 1.0)) / cols).max(80.0);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 58.0), Sense::hover());
+
+    for (i, track) in tracks.iter().enumerate() {
+        let rect = Rect::from_min_size(
+            Pos2::new(row_rect.left() + i as f32 * (card_w + gap), row_rect.top()),
+            Vec2::new(card_w, row_rect.height()),
+        );
+        let resp = ui.interact(rect, egui::Id::new((id_prefix, i)), Sense::click());
+        let is_current = app
+            .current_track
+            .as_ref()
+            .map(|c| c.video_id == track.video_id)
+            .unwrap_or(false);
+        if resp.clicked() {
+            app.play_track(ui.ctx(), track.clone());
+        }
+        let bg = if is_current {
+            theme.accent_soft
+        } else if resp.hovered() {
+            theme.glass_elevated
+        } else {
+            with_alpha(theme.glass_recessed, 170)
+        };
+        let border = if is_current {
+            theme.accent_border
+        } else if resp.hovered() {
+            theme.border_strong
+        } else {
+            theme.border
+        };
+        ui.painter().rect_filled(rect, Rounding::same(12.0), bg);
+        ui.painter()
+            .rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, border));
+
+        ui.allocate_new_ui(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(10.0, 8.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.set_clip_rect(rect.shrink(2.0));
+                let (ar, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                app.media.paint_track_artwork(ui, ar, 8.0, Some(track), theme, false);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width((card_w - 70.0).max(40.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(track.display_title())
+                                .size(12.5)
+                                .strong()
+                                .color(if is_current { theme.accent } else { theme.text }),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{} · {}",
+                                track.display_artists(),
+                                if track.duration_ms > 0 {
+                                    track.duration_str()
+                                } else {
+                                    "local".to_string()
+                                }
+                            ))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        )
+                        .truncate(),
+                    );
+                });
+            },
+        );
+    }
+}
+
+fn render_feed_strip(app: &mut LiteMusicApp, ui: &mut egui::Ui, theme: &ThemeTokens) {
+    glass_frame(
+        ui,
+        16.0,
+        Vec2::new(16.0, 12.0),
+        GlassLevel::Base,
+        theme,
+        false,
+        |ui| {
+            let avail_w = ui.available_width();
+            ui.set_min_width(avail_w);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("FOR YOU")
+                        .size(11.0)
+                        .strong()
+                        .color(theme.accent),
+                );
+                ui.label(
+                    RichText::new("from your listening")
+                        .size(11.0)
+                        .color(theme.text_faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new("Refresh")
+                                .size(11.0)
+                                .color(theme.text_dim),
+                        )
+                        .fill(theme.glass_recessed)
+                        .stroke(Stroke::new(1.0_f32, theme.border))
+                        .rounding(Rounding::same(8.0)))
+                        .clicked()
+                    {
+                        app.feed_requested = false;
+                        app.feed_seeds.clear();
+                        app.request_feed();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if app.feed.is_empty() {
+                ui.label(
+                    RichText::new("Building your feed…")
+                        .size(12.0)
+                        .color(theme.text_dim),
+                );
+            } else {
+                let tracks: Vec<Track> = app.feed.iter().take(3).cloned().collect();
+                render_card_row(app, ui, theme, "feed_card", &tracks);
+            }
+        },
+    );
+}
+
+fn render_local_strip(app: &mut LiteMusicApp, ui: &mut egui::Ui, theme: &ThemeTokens) {
+    glass_frame(
+        ui,
+        16.0,
+        Vec2::new(16.0, 12.0),
+        GlassLevel::Base,
+        theme,
+        false,
+        |ui| {
+            let avail_w = ui.available_width();
+            ui.set_min_width(avail_w);
+            let folder = app
+                .config
+                .music_folder
+                .as_deref()
+                .and_then(|p| p.rsplit('/').next())
+                .unwrap_or("Music folder")
+                .to_string();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("MY FOLDER")
+                        .size(11.0)
+                        .strong()
+                        .color(theme.text_faint),
+                );
+                ui.label(RichText::new(folder).size(11.0).color(theme.text_dim));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} files", app.local_tracks.len()))
+                            .size(11.0)
+                            .monospace()
+                            .color(theme.text_faint),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            let tracks: Vec<Track> = app.local_tracks.iter().take(3).cloned().collect();
+            render_card_row(app, ui, theme, "local_card", &tracks);
         },
     );
 }

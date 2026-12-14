@@ -151,6 +151,47 @@ void lm_player_destroy(lm_player *player)
     free(player);
 }
 
+lm_status lm_player_replace_queue(lm_player *player, const lm_queue *tracks,
+                                  char err[LM_ERR_BUF])
+{
+    lm_queue copy;
+    size_t i;
+    size_t keep = 0;
+
+    if (player == NULL || tracks == NULL) {
+        lm_err_set(err, "replace_queue: player or tracks is NULL");
+        return LM_ERR_INVALID_ARG;
+    }
+    lm_queue_init(&copy);
+    for (i = 0; i < tracks->count; i++) {
+        if (lm_queue_push_copy(&copy, &tracks->items[i]) != 0) {
+            lm_queue_free(&copy);
+            lm_err_set(err, "replace_queue: out of memory");
+            return LM_ERR_NOMEM;
+        }
+    }
+    pthread_mutex_lock(&player->lock);
+    if (player->has_current &&
+        player->state.current_track.video_id != NULL) {
+        for (i = 0; i < copy.count; i++) {
+            const lm_track *item = lm_queue_at(&copy, i);
+            if (item != NULL && item->video_id != NULL &&
+                strcmp(item->video_id,
+                       player->state.current_track.video_id) == 0) {
+                keep = i;
+                break;
+            }
+        }
+    } else if (player->current < copy.count) {
+        keep = player->current;
+    }
+    lm_queue_free(&player->queue);
+    player->queue = copy;
+    player->current = keep;
+    pthread_mutex_unlock(&player->lock);
+    return LM_OK;
+}
+
 lm_status lm_player_set_queue(lm_player *player, const lm_queue *tracks,
                               char err[LM_ERR_BUF])
 {

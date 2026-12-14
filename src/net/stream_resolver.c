@@ -19,6 +19,7 @@
     "https://www.youtube.com/youtubei/v1/player?key=%s&prettyPrint=false"
 
 #define LM_RESOLVER_CACHE_SLOTS 8
+#define LM_SW_JS_DATA_URL "https://www.youtube.com/sw.js_data"
 
 typedef struct cached_stream {
     char *video_id;
@@ -35,6 +36,16 @@ typedef struct resolver_impl {
     int next_slot;
     char cache_path[1024];  /* optional on-disk URL cache */
     char cache_dir[1024];
+    char *visitor_data;     /* YouTube visitor id, needed by VISIONOS */
+    /* Bounded memo of recent hard failures (bot-check, age wall, gone).
+     * Retrying one of these per click only burns seconds, so the same
+     * classification is returned for a short window instead. */
+    struct {
+        char video_id[64];
+        char message[LM_ERR_BUF];
+        time_t at;
+    } fail_memo[64];
+    int fail_memo_next;
 } resolver_impl;
 
 static lm_status resolver_resolve(void *impl, const lm_track *track,
@@ -438,7 +449,55 @@ lm_status lm_stream_parse_player(const char *json_text, size_t len,
     return LM_OK;
 }
 
-/* Try to resolve via InnerTube player API first */
+/* Fetch the visitor id from YouTube's service-worker data. VISIONOS needs
+ * it: without one, the player answers UNPLAYABLE "confirm you're not a bot".
+ * One small GET per resolver; the value then lives for the session. */
+static char *fetch_visitor_data(resolver_impl *impl)
+{
+    lm_http_response response;
+    char ua_header[1024];
+    char request_err[LM_ERR_BUF] = "";
+    const char *headers[3];
+    char *found = NULL;
+    char *start;
+    char *end;
+    size_t len;
+
+    (void)snprintf(ua_header, sizeof(ua_header), "User-Agent: %s",
+                   impl->cfg.user_agent);
+    headers[0] = "Accept: */*";
+    headers[1] = ua_header;
+    headers[2] = NULL;
+    lm_http_response_init(&response);
+    if (lm_http_get(impl->http, LM_SW_JS_DATA_URL, headers, &response,
+                    request_err) != LM_OK ||
+        response.body == NULL) {
+        lm_http_response_free(&response);
+        return NULL;
+    }
+    start = strstr(response.body, "\"Cgt");
+    if (start == NULL) {
+        start = strstr(response.body, "\"Cgs");
+    }
+    if (start != NULL) {
+        start++;
+        end = strchr(start, '"');
+        if (end != NULL && end > start) {
+            len = (size_t)(end - start);
+            if (len < 1024) {
+                found = malloc(len + 1);
+                if (found != NULL) {
+                    memcpy(found, start, len);
+                    found[len] = '\0';
+                }
+            }
+        }
+    }
+    lm_http_response_free(&response);
+    return found;
+}
+
+/* Resolve through the InnerTube player API (VISIONOS client). */
 static lm_status try_innertube_resolve(resolver_impl *impl, const lm_track *track,
                                        lm_stream *out, char err[LM_ERR_BUF])
 {
@@ -471,10 +530,21 @@ static lm_status try_innertube_resolve(resolver_impl *impl, const lm_track *trac
     if (impl->cfg.android_sdk_version > 0) {
         (void)yyjson_mut_obj_add_int(doc, client, "androidSdkVersion",
                                      impl->cfg.android_sdk_version);
+    }
+    if (impl->cfg.os_name != NULL) {
         (void)yyjson_mut_obj_add_str(doc, client, "osName",
                                      impl->cfg.os_name);
+    }
+    if (impl->cfg.os_version != NULL) {
         (void)yyjson_mut_obj_add_str(doc, client, "osVersion",
                                      impl->cfg.os_version);
+    }
+    if (impl->visitor_data == NULL) {
+        impl->visitor_data = fetch_visitor_data(impl);
+    }
+    if (impl->visitor_data != NULL) {
+        (void)yyjson_mut_obj_add_str(doc, client, "visitorData",
+                                     impl->visitor_data);
     }
     if (impl->cfg.device_make != NULL) {
         (void)yyjson_mut_obj_add_str(doc, client, "deviceMake",
@@ -496,7 +566,8 @@ static lm_status try_innertube_resolve(resolver_impl *impl, const lm_track *trac
 
     {
         char ua_header[1024];
-        const char *headers[7];
+        char visitor_header[1200];
+        const char *headers[8];
         size_t n = 0;
         int written = snprintf(ua_header, sizeof(ua_header), "User-Agent: %s",
                                impl->cfg.user_agent);
@@ -510,6 +581,13 @@ static lm_status try_innertube_resolve(resolver_impl *impl, const lm_track *trac
         headers[n++] = ua_header;
         headers[n++] = "Origin: https://www.youtube.com";
         headers[n++] = "Referer: https://www.youtube.com/";
+        if (impl->visitor_data != NULL) {
+            written = snprintf(visitor_header, sizeof(visitor_header),
+                               "X-Goog-Visitor-Id: %s", impl->visitor_data);
+            if (written > 0 && (size_t)written < sizeof(visitor_header)) {
+                headers[n++] = visitor_header;
+            }
+        }
         headers[n] = NULL;
 
         lm_http_response_init(&response);
@@ -553,7 +631,22 @@ static lm_status try_ytdlp_resolve(resolver_impl *impl, const lm_track *track,
     tmp.mime_type = lm_str_dup("audio/mp4");
     tmp.itag = 0;
     tmp.bitrate = 0;
-    tmp.expires_at_unix_ms = (int64_t)time(NULL) * 1000 + 3600 * 1000; /* assume 1 hour */
+    /* The URL carries its own unix expiry in "expire=". Use that, so a
+     * resolved song replays instantly for the whole day instead of being
+     * thrown away after a guessed hour. */
+    {
+        const char *expire = strstr(url, "expire=");
+        int64_t expires = 0;
+        if (expire != NULL) {
+            expires = strtoll(expire + 7, NULL, 10);
+        }
+        if (expires > 0) {
+            tmp.expires_at_unix_ms = expires * 1000;
+        } else {
+            tmp.expires_at_unix_ms =
+                (int64_t)time(NULL) * 1000 + 5LL * 3600 * 1000;
+        }
+    }
 
     lm_stream_free(out);
     *out = tmp;
@@ -568,6 +661,25 @@ static lm_status resolve_locked(resolver_impl *impl, const lm_track *track,
     char local_path[2048];
     lm_status status;
     char innertube_err[LM_ERR_BUF];
+
+    /* A track from the user's music folder carries "file:" and plays from
+     * disk at once. No network, no yt-dlp. */
+    if (strncmp(track->video_id, "file:", 5) == 0) {
+        lm_stream tmp;
+        lm_stream_init(&tmp);
+        tmp.url = lm_str_dup(track->video_id + 5);
+        tmp.mime_type = lm_str_dup("audio/mpeg");
+        tmp.expires_at_unix_ms =
+            (int64_t)time(NULL) * 1000 + 100LL * 365 * 24 * 3600 * 1000;
+        if (tmp.url == NULL) {
+            lm_stream_free(&tmp);
+            lm_err_set(err, "resolve: out of memory copying the file path");
+            return LM_ERR_NOMEM;
+        }
+        lm_stream_free(out);
+        *out = tmp;
+        return LM_OK;
+    }
 
     if (local_download(impl, track->video_id, local_path, sizeof(local_path))) {
         lm_stream tmp;
@@ -603,23 +715,75 @@ static lm_status resolve_locked(resolver_impl *impl, const lm_track *track,
         return LM_OK;
     }
 
-    /* First try InnerTube player API (fast, no subprocess) */
+    /* A recent hard failure (bot-check, age wall) is returned as-is for a
+     * short window instead of re-running yt-dlp on every click. */
+    {
+        int i;
+        time_t now = time(NULL);
+        for (i = 0; i < 64; i++) {
+            if (impl->fail_memo[i].at != 0 &&
+                strcmp(impl->fail_memo[i].video_id, track->video_id) == 0 &&
+                now - impl->fail_memo[i].at < 90) {
+                lm_err_set(err, "%s", impl->fail_memo[i].message);
+                return LM_ERR_HTTP;
+            }
+        }
+    }
+
+    /* VISIONOS answers in well under a second with a direct audio URL. Try
+     * it first, then fall back to yt-dlp for videos it will not open. */
     status = try_innertube_resolve(impl, track, out, err);
     if (status == LM_OK) {
         cache_store(impl, track->video_id, out);
         return LM_OK;
     }
-
-    /* Fallback to yt-dlp for URL extraction (handles auth, geo, etc.) */
     (void)snprintf(innertube_err, sizeof(innertube_err), "%s", err);
+
     status = try_ytdlp_resolve(impl, track, out, err);
     if (status == LM_OK) {
         cache_store(impl, track->video_id, out);
         return LM_OK;
     }
 
-    /* If both failed, return the InnerTube error (more informative) */
-    if (innertube_err[0] != '\0') {
+    /* Remember hard failures so the next click fails fast and clear. */
+    {
+        lm_ytdlp_error_kind kind = lm_ytdlp_error_kind_of(err);
+        if (kind == LM_YTDLP_ERR_LOGIN || kind == LM_YTDLP_ERR_AGE ||
+            kind == LM_YTDLP_ERR_MISSING) {
+            struct fail_entry {
+                char video_id[64];
+                char message[LM_ERR_BUF];
+                time_t at;
+            };
+            (void)sizeof(struct fail_entry);
+            {
+                int slot = impl->fail_memo_next;
+                int i;
+                for (i = 0; i < 64; i++) {
+                    if (impl->fail_memo[i].at != 0 &&
+                        strcmp(impl->fail_memo[i].video_id,
+                               track->video_id) == 0) {
+                        slot = i;
+                        break;
+                    }
+                }
+                (void)snprintf(impl->fail_memo[slot].video_id,
+                               sizeof(impl->fail_memo[slot].video_id), "%s",
+                               track->video_id);
+                (void)snprintf(impl->fail_memo[slot].message,
+                               sizeof(impl->fail_memo[slot].message), "%s",
+                               err);
+                impl->fail_memo[slot].at = time(NULL);
+                if (slot == impl->fail_memo_next) {
+                    impl->fail_memo_next = (slot + 1) % 64;
+                }
+            }
+        }
+    }
+
+    /* Both failed. Keep the yt-dlp error when it said something; otherwise
+     * report why InnerTube refused. */
+    if (err[0] == '\0' && innertube_err[0] != '\0') {
         (void)snprintf(err, LM_ERR_BUF, "%s", innertube_err);
     }
     return status;
@@ -741,6 +905,7 @@ static void resolver_destroy(void *impl_ptr)
     lm_http_close(resolver->http);
     lm_innertube_config_free(&resolver->cfg);
     free(resolver->cookies_path);
+    free(resolver->visitor_data);
     for (i = 0; i < LM_RESOLVER_CACHE_SLOTS; i++) {
         free(resolver->cache[i].video_id);
         free(resolver->cache[i].url);

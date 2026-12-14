@@ -227,14 +227,21 @@ lm_status lm_player_engine_mpv_create(lm_player_engine **out,
         {"idle", "yes"},         {"terminal", "no"},
         {"input-default-bindings", "no"}, {"osc", "no"},
         {"ytdl", "no"},          {"config", "no"},
-        /* Start as soon as the first audio packet arrives; keep a small
-         * read-ahead so a slow network does not stall, without using much RAM. */
+        /* Start on the first audio packet, then keep a deep read-ahead so a
+         * slow network never stalls the song mid-phrase. */
         {"cache", "yes"},
         {"cache-pause", "no"},
         {"cache-pause-initial", "no"},
-        {"demuxer-readahead-secs", "12"},
-        {"demuxer-max-bytes", "24MiB"},
-        {"demuxer-max-back-bytes", "4MiB"},
+        {"cache-secs", "120"},
+        {"demuxer-readahead-secs", "20"},
+        {"demuxer-max-bytes", "128MiB"},
+        {"demuxer-max-back-bytes", "32MiB"},
+        /* A larger audio buffer rides out a busy CPU and a device switch
+         * (for example another output on the Mac) without a gap. */
+        {"audio-buffer", "0.8"},
+        {"audio-exclusive", "no"},
+        {"audio-stream-silence", "yes"},
+        {"network-timeout", "20"},
     };
     size_t i;
     int code;

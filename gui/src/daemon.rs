@@ -1,11 +1,18 @@
-//! Process bridge communicating with the `litemusic-daemon` C backend via JSON lines.
+//! Client for the local `litemusic-daemon` C server on 127.0.0.1:52023.
+//!
+//! The server owns search, metadata, stream resolving and playback. The GUI
+//! sends one JSON command per line and reads one JSON event per line. The
+//! server starts on demand, so the app still opens with one click.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use eframe::egui;
@@ -113,9 +120,11 @@ pub enum DaemonEvent {
     Disconnected,
 }
 
+pub const SERVER_ADDR: &str = "127.0.0.1:52023";
+
 pub struct DaemonClient {
-    process: Mutex<Option<Child>>,
-    sender: Mutex<Option<tokio::sync::mpsc::UnboundedSender<DaemonCommand>>>,
+    process: Arc<Mutex<Option<Child>>>,
+    sender: Arc<Mutex<Option<mpsc::Sender<DaemonCommand>>>>,
     events: Arc<Mutex<VecDeque<DaemonEvent>>>,
     search_id: Mutex<i64>,
     daemon_path: Option<PathBuf>,
@@ -125,8 +134,8 @@ impl DaemonClient {
     pub fn new() -> Self {
         let daemon_path = discover_daemon_binary();
         Self {
-            process: Mutex::new(None),
-            sender: Mutex::new(None),
+            process: Arc::new(Mutex::new(None)),
+            sender: Arc::new(Mutex::new(None)),
             events: Arc::new(Mutex::new(VecDeque::new())),
             search_id: Mutex::new(0),
             daemon_path,
@@ -137,52 +146,75 @@ impl DaemonClient {
         self.daemon_path
             .as_ref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "litemusic-daemon (not found)".to_string())
+            .unwrap_or_else(|| "litemusic-server (not found)".to_string())
     }
 
+    /// Connect to the server, or start it first. Never blocks the first frame:
+    /// a worker thread retries the connection while the window opens.
     pub fn start(&self, ctx: egui::Context) -> Result<()> {
-        let daemon_path = self
-            .daemon_path
-            .clone()
-            .context("could not locate litemusic-daemon executable")?;
-
-        let mut child = Command::new(&daemon_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("failed to start daemon at {}", daemon_path.display()))?;
-
-        let stdin = child.stdin.take().context("daemon has no stdin pipe")?;
-        let stdout = child.stdout.take().context("daemon has no stdout pipe")?;
-        let stderr = child.stderr.take().context("daemon has no stderr pipe")?;
-
-        *self.process.lock().unwrap() = Some(child);
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DaemonCommand>();
+        let (tx, rx) = mpsc::channel::<DaemonCommand>();
         *self.sender.lock().unwrap() = Some(tx);
 
-        let mut stdin = stdin;
-        tokio::spawn(async move {
-            while let Some(cmd) = rx.recv().await {
-                let Ok(json) = serde_json::to_string(&cmd) else {
-                    continue;
-                };
-                if stdin.write_all(json.as_bytes()).is_err() {
-                    break;
-                }
-                if stdin.write_all(b"\n").is_err() {
-                    break;
-                }
-                if stdin.flush().is_err() {
-                    break;
-                }
-            }
-        });
-
         let events = self.events.clone();
+        let process = self.process.clone();
+        let daemon_path = self.daemon_path.clone();
+
         thread::spawn(move || {
-            let reader = BufReader::new(stdout);
+            // A server may already be running (manual start or fast relaunch).
+            let mut stream = connect_retry(20, 60); /* about 1.2 s */
+            if stream.is_none() {
+                if let Some(path) = daemon_path {
+                    match Command::new(&path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            *process.lock().unwrap() = Some(child);
+                        }
+                        Err(err) => {
+                            eprintln!("[gui] cannot start server at {}: {err}", path.display());
+                        }
+                    }
+                }
+                stream = connect_retry(200, 50); /* up to 10 s */
+            }
+
+            let Some(stream) = stream else {
+                let mut q = events.lock().unwrap();
+                q.push_back(DaemonEvent::Status {
+                    message: format!("Cannot reach the server on {SERVER_ADDR}"),
+                });
+                q.push_back(DaemonEvent::Disconnected);
+                ctx.request_repaint();
+                return;
+            };
+            let _ = stream.set_nodelay(true);
+            let Ok(mut writer) = stream.try_clone() else {
+                let mut q = events.lock().unwrap();
+                q.push_back(DaemonEvent::Disconnected);
+                ctx.request_repaint();
+                return;
+            };
+
+            // Commands: one JSON line each, in order.
+            thread::spawn(move || {
+                for cmd in rx {
+                    let Ok(json) = serde_json::to_string(&cmd) else {
+                        continue;
+                    };
+                    if writer.write_all(json.as_bytes()).is_err()
+                        || writer.write_all(b"\n").is_err()
+                        || writer.flush().is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
+            // Events: one JSON line each from the server.
+            let reader = BufReader::new(stream);
             for line in reader.lines().flatten() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -198,7 +230,7 @@ impl DaemonClient {
                         ctx.request_repaint();
                     }
                     Err(err) => {
-                        eprintln!("[gui] daemon json parse warning: {err} :: {trimmed}");
+                        eprintln!("[gui] server json parse warning: {err} :: {trimmed}");
                     }
                 }
             }
@@ -207,23 +239,16 @@ impl DaemonClient {
             ctx.request_repaint();
         });
 
-        thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().flatten() {
-                eprintln!("[daemon] {line}");
-            }
-        });
-
         self.send(DaemonCommand::State)?;
         Ok(())
     }
 
     pub fn send(&self, cmd: DaemonCommand) -> Result<()> {
         if let Some(tx) = self.sender.lock().unwrap().as_ref() {
-            tx.send(cmd).context("daemon command channel closed")?;
+            tx.send(cmd).context("server command channel closed")?;
             Ok(())
         } else {
-            anyhow::bail!("daemon is not running")
+            anyhow::bail!("server is not running")
         }
     }
 
@@ -240,45 +265,76 @@ impl DaemonClient {
 
     pub fn shutdown(&self) {
         let _ = self.send(DaemonCommand::Quit);
+        // Close the channel so the writer thread flushes Quit and exits.
+        *self.sender.lock().unwrap() = None;
         if let Some(mut child) = self.process.lock().unwrap().take() {
+            for _ in 0..60 {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => thread::sleep(Duration::from_millis(25)),
+                    Err(_) => break,
+                }
+            }
+            let _ = child.kill();
             let _ = child.wait();
         }
     }
 }
 
-/// Locate `litemusic-daemon` across app-bundle, workspace build, and PATH locations.
+/// Try `max_attempts` times, `delay_ms` apart, to reach the local server.
+fn connect_retry(max_attempts: u32, delay_ms: u64) -> Option<TcpStream> {
+    for attempt in 0..max_attempts {
+        if let Ok(stream) = TcpStream::connect(SERVER_ADDR) {
+            return Some(stream);
+        }
+        if attempt + 1 < max_attempts {
+            thread::sleep(Duration::from_millis(delay_ms));
+        }
+    }
+    None
+}
+
+/// Locate `litemusic-server` across app-bundle, workspace build, and PATH
+/// locations. The older `litemusic-daemon` name still works.
 fn discover_daemon_binary() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
+    const NAMES: [&str; 2] = ["litemusic-server", "litemusic-daemon"];
+    let mut roots = Vec::new();
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("litemusic-daemon"));
-            candidates.push(dir.join("../../../build/litemusic-daemon"));
-            candidates.push(dir.join("../../build/litemusic-daemon"));
-            candidates.push(dir.join("../build/litemusic-daemon"));
-            candidates.push(dir.join("../../../LiteMusic.app/Contents/MacOS/litemusic-daemon"));
+            roots.push(dir.to_path_buf());
+            roots.push(dir.join(".."));
+            roots.push(dir.join("../.."));
+            roots.push(dir.join("../../.."));
+            roots.push(dir.join("../../../.."));
         }
     }
-
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("build/litemusic-daemon"));
-        candidates.push(cwd.join("../build/litemusic-daemon"));
-        candidates.push(cwd.join("LiteMusic.app/Contents/MacOS/litemusic-daemon"));
-        candidates.push(cwd.join("../LiteMusic.app/Contents/MacOS/litemusic-daemon"));
-    }
-
-    for path in candidates {
-        if path.is_file() {
-            return Some(path);
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
         }
     }
 
-    // Fallback to PATH lookup
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("litemusic-daemon");
-            if candidate.is_file() {
-                return Some(candidate);
+    for name in NAMES {
+        for root in &roots {
+            let candidates = [
+                root.join(name),
+                root.join("build").join(name),
+                root.join("LiteMusic.app/Contents/MacOS").join(name),
+            ];
+            for path in candidates {
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }

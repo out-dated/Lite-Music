@@ -47,6 +47,12 @@ void lm_player_destroy(lm_player *player);
 lm_status lm_player_set_queue(lm_player *player, const lm_queue *tracks,
                               char err[LM_ERR_BUF]);
 
+/* Swap in a fuller queue (for example a radio queue that arrived after the
+ * song started) without touching playback. The current track is found by
+ * video id, so the playing position and stream stay intact. */
+lm_status lm_player_replace_queue(lm_player *player, const lm_queue *tracks,
+                                  char err[LM_ERR_BUF]);
+
 /* Resolve and start the track at index (no wrap). */
 lm_status lm_player_play_index(lm_player *player, size_t index,
                                char err[LM_ERR_BUF]);

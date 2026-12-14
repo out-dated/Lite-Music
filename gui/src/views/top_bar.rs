@@ -12,7 +12,9 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
         .frame(egui::Frame::none().inner_margin(egui::Margin {
             left: 16.0,
             right: 16.0,
-            top: 12.0,
+            // On macOS the traffic lights float over the app. Leave room for
+            // them, so the header is below the window buttons.
+            top: if cfg!(target_os = "macos") { 34.0 } else { 12.0 },
             bottom: 8.0,
         }))
         .show_separator_line(false)

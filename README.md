@@ -4,24 +4,26 @@ A tiny, fast music player for macOS. Built with **pure Rust (egui/eframe)** GUI 
 
 ## ✨ Features
 
-- **Liquid glass aesthetics** — translucent panels, animated transitions, frosted glass effects
+- **Frosted glass look, nine themes** — Obsidian, Graphite, Paper, Ember, Forest, White Frost, Frost Night, Glacier, Noir
 - **YouTube Music via InnerTube** — search, browse, radio queues, no API key needed
+- **For You feed** — suggestions built from the tracks you played, cached on disk
+- **Local folder** — point Settings at a folder on this Mac and play those files in the same queue
+- **Downloads to MP3** — uses ffmpeg when it is installed, keeps the original file when it is not
 - **High-quality playback** — libmpv with DSP: bass/treble, gain, loudness norm, speed, pitch
-- **Live search suggestions** — debounced, related queries + track matches as you type
-- **Smart caching** — downloads only when YouTube blocks, reuses cached audio
-- **Tiny footprint** — ~15 MB app bundle, <50 MB RAM, zero telemetry
+- **Smart caching** — reuses cached audio instead of downloading again
+- **Tiny footprint** — 17 MB app bundle, no telemetry
 
 ## 📸 Screenshot
 
-![Lite Music](Screenshot.png)
+![Lite Music](docs/screenshot.jpg)
 
 ## 🚀 Quick Start
 
 ### Download (macOS 12+)
 
-[**Download LiteMusic.app (beta 0.0.1)**](https://github.com/out-dated/Lite-Music/releases/latest) — drag to Applications, run.
+[**Download Lite Music 0.5.0**](https://github.com/out-dated/Lite-Music/releases/latest) — drag to Applications, run.
 
-> ⚠️ First run: right-click → Open (unsigned binary). Requires macOS 12+ (Monterey) for libmpv compatibility.
+> ⚠️ First run: right-click → Open (unsigned binary). Requires macOS 12+ (Monterey). This build is x86_64 and runs through Rosetta on Apple Silicon.
 
 ### Build from Source
 
