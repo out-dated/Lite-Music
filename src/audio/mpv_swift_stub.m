@@ -8,6 +8,9 @@
  */
 #import <Foundation/Foundation.h>
 
+typedef struct mpv_handle mpv_handle;
+extern void mpv_destroy(mpv_handle *ctx);
+
 __attribute__((objc_runtime_name("_TtC5swift6AppHub")))
 @interface SwiftAppHubStub : NSObject
 + (instancetype)shared;
@@ -26,7 +29,16 @@ __attribute__((objc_runtime_name("_TtC5swift6AppHub")))
     }
     return hub;
 }
-- (void)initMpv:(void *)mpv { (void)mpv; }
+/* mpv's macOS layer gives AppHub an extra client handle. Real AppHub
+ * destroys it right away when the process is not mpv's own Cocoa app (as in
+ * libmpv clients). Leaving the handle open blocks playback on "Waiting for
+ * scripts..." forever. */
+- (void)initMpv:(void *)mpv
+{
+    if (mpv != NULL) {
+        mpv_destroy((mpv_handle *)mpv);
+    }
+}
 - (void)initInput:(void *)input { (void)input; }
 - (void)initCocoaCb {}
 - (void)startRemote {}
