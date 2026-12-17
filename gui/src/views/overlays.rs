@@ -9,7 +9,8 @@ use crate::glass::{
     glass_frame, glass_icon_button, paint_badge, paint_glass_panel, paint_icon, GlassLevel,
     IconKind,
 };
-use crate::model::{DspSettings, ToastKind};
+use crate::daemon::DaemonCommand;
+use crate::model::{DspSettings, SearchState, ToastKind};
 use crate::theme::{with_alpha, ThemeId, ThemeTokens};
 
 pub fn render_dsp_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) {
@@ -279,6 +280,425 @@ pub fn render_dsp_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &Th
     app.dsp_open &= open;
 }
 
+/// Frosted lyrics panel. Timed lines follow the song; plain lines scroll.
+pub fn render_lyrics_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) {
+    if !app.lyrics_open {
+        return;
+    }
+
+    let mut open = app.lyrics_open;
+    let mut close = false;
+
+    egui::Window::new("Lyrics")
+        .id(egui::Id::new("lyrics_window"))
+        .open(&mut open)
+        .resizable(true)
+        .collapsible(false)
+        .title_bar(false)
+        .default_width(420.0)
+        .default_size(Vec2::new(420.0, 520.0))
+        .default_pos(Pos2::new(48.0, 132.0))
+        .frame(egui::Frame::none())
+        .show(ctx, |ui| {
+            glass_frame(
+                ui,
+                20.0,
+                Vec2::new(22.0, 18.0),
+                GlassLevel::Elevated,
+                theme,
+                true,
+                |ui| {
+                    ui.set_min_width(376.0);
+                    ui.set_max_width(520.0);
+
+                    ui.horizontal(|ui| {
+                        let (ir, _) =
+                            ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                        paint_icon(
+                            ui.painter(),
+                            ir.center(),
+                            15.0,
+                            IconKind::Waveform,
+                            theme.accent,
+                        );
+                        ui.label(
+                            RichText::new("LYRICS")
+                                .size(10.5)
+                                .strong()
+                                .extra_letter_spacing(1.4)
+                                .color(theme.text_faint),
+                        );
+                        ui.add_space(2.0);
+                        let title = app
+                            .current_track
+                            .as_ref()
+                            .map(|t| t.display_title().to_string())
+                            .unwrap_or_else(|| "No track".to_string());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title).size(13.0).strong().color(theme.text),
+                            )
+                            .truncate(),
+                        );
+
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if glass_icon_button(
+                                    ui,
+                                    Vec2::splat(24.0),
+                                    IconKind::Close,
+                                    theme,
+                                    false,
+                                    false,
+                                    "Close (Esc)",
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                }
+                                if app.lyrics_state == SearchState::Ready && !app.lyrics.is_empty() {
+                                    let tag = if app.lyrics_synced {
+                                        "LRCLIB · synced"
+                                    } else if app.lyrics_source.is_empty() {
+                                        "Public API · plain"
+                                    } else {
+                                        "LRCLIB · plain"
+                                    };
+                                    paint_badge(
+                                        ui,
+                                        tag,
+                                        if app.lyrics_synced {
+                                            theme.accent
+                                        } else {
+                                            theme.text_dim
+                                        },
+                                        if app.lyrics_synced {
+                                            theme.accent_soft
+                                        } else {
+                                            with_alpha(theme.glass_recessed, 140)
+                                        },
+                                        if app.lyrics_synced {
+                                            theme.accent_border
+                                        } else {
+                                            theme.border
+                                        },
+                                        true,
+                                    );
+                                }
+                            },
+                        );
+                    });
+
+                    ui.add_space(10.0);
+                    let divider = ui.available_rect_before_wrap();
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(divider.left(), divider.top()),
+                            Pos2::new(divider.right(), divider.top()),
+                        ],
+                        Stroke::new(1.0_f32, theme.border),
+                    );
+                    ui.add_space(6.0);
+
+                    if app.lyrics_state == SearchState::Loading {
+                        ui.add_space(54.0);
+                        ui.vertical_centered(|ui| {
+                            ui.spinner();
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("Looking up lyrics…")
+                                    .size(13.0)
+                                    .color(theme.text_dim),
+                            );
+                        });
+                    } else if app.lyrics.is_empty() {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("No lyrics for this track")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(theme.text),
+                            );
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "LRCLIB and lyrics.ovh have no match. Play another song, or try again later.",
+                                    )
+                                    .size(11.5)
+                                    .color(theme.text_dim),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    } else {
+                        let active = if app.lyrics_synced {
+                            app.lyrics
+                                .iter()
+                                .rposition(|line| line.t >= 0 && line.t <= app.position_ms)
+                        } else {
+                            None
+                        };
+                        let active_idx = active.map(|i| i as i64).unwrap_or(-1);
+                        let mut seek_to: Option<i64> = None;
+
+                        ui.set_max_height(430.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("lyrics_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                ui.add_space(8.0);
+                                for i in 0..app.lyrics.len() {
+                                    let text = app.lyrics[i].text.clone();
+                                    let stamp = app.lyrics[i].t;
+                                    let is_active = Some(i) == active;
+                                    let near = active
+                                        .map(|a| i + 1 == a || i == a.saturating_sub(1))
+                                        .unwrap_or(false);
+                                    let color = if is_active {
+                                        theme.accent
+                                    } else if near {
+                                        theme.text
+                                    } else {
+                                        theme.text_faint
+                                    };
+                                    let mut label = RichText::new(text)
+                                        .size(if is_active { 18.5 } else { 15.0 })
+                                        .color(color);
+                                    if is_active {
+                                        label = label.strong();
+                                    }
+                                    let resp = ui.add(
+                                        egui::Label::new(label)
+                                            .wrap()
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    if resp.clicked() && stamp >= 0 {
+                                        seek_to = Some(stamp);
+                                    }
+                                    if is_active && app.lyrics_last_active != active_idx {
+                                        resp.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    let gap = if is_active { 13.0 } else { 8.0 };
+                                    ui.add_space(gap);
+                                }
+                                ui.add_space(6.0);
+                            });
+
+                        if let Some(ms) = seek_to {
+                            app.send_cmd(DaemonCommand::Seek { position_ms: ms });
+                        }
+                    }
+
+                    if app.lyrics_last_active != active_marker(app) {
+                        app.lyrics_last_active = active_marker(app);
+                    }
+                },
+            );
+        });
+
+    app.lyrics_open &= open;
+    if close {
+        app.lyrics_open = false;
+    }
+}
+
+/// Lyrics column painted inside the player page. It fills the rect that the
+/// caller gives the ui and scrolls with the song.
+pub fn lyrics_inline(app: &mut LiteMusicApp, ui: &mut egui::Ui, theme: &ThemeTokens) {
+    let rect = ui.available_rect_before_wrap();
+    if rect.height() < 90.0 || rect.width() < 120.0 {
+        return;
+    }
+    paint_glass_panel(ui.painter(), rect, 22.0, GlassLevel::Base, theme, false);
+    let inner = rect.shrink2(Vec2::new(20.0, 16.0));
+    ui.allocate_new_ui(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        |ui| {
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    ir.center(),
+                    15.0,
+                    IconKind::Waveform,
+                    theme.accent,
+                );
+                ui.label(
+                    RichText::new("LYRICS")
+                        .size(10.5)
+                        .strong()
+                        .extra_letter_spacing(1.4)
+                        .color(theme.text_faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if app.lyrics_state == SearchState::Ready && !app.lyrics.is_empty() {
+                        let tag = if app.lyrics_synced {
+                            "LRCLIB · synced"
+                        } else {
+                            "Public API · plain"
+                        };
+                        paint_badge(
+                            ui,
+                            tag,
+                            if app.lyrics_synced {
+                                theme.accent
+                            } else {
+                                theme.text_dim
+                            },
+                            if app.lyrics_synced {
+                                theme.accent_soft
+                            } else {
+                                with_alpha(theme.glass_recessed, 140)
+                            },
+                            if app.lyrics_synced {
+                                theme.accent_border
+                            } else {
+                                theme.border
+                            },
+                            true,
+                        );
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            let divider = ui.available_rect_before_wrap();
+            ui.painter().line_segment(
+                [
+                    Pos2::new(divider.left(), divider.top()),
+                    Pos2::new(divider.right(), divider.top()),
+                ],
+                Stroke::new(1.0_f32, theme.border),
+            );
+            ui.add_space(6.0);
+            lyrics_body(app, ui, theme, (inner.height() - 56.0).max(60.0));
+        },
+    );
+}
+
+/// Shared lyrics body: spinner, empty note, or the scrolling line list.
+fn lyrics_body(app: &mut LiteMusicApp, ui: &mut egui::Ui, theme: &ThemeTokens, max_h: f32) {
+    if app.lyrics_state == SearchState::Loading {
+        ui.add_space((max_h * 0.3).clamp(16.0, 80.0));
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Looking up lyrics…")
+                    .size(13.0)
+                    .color(theme.text_dim),
+            );
+        });
+        return;
+    }
+    if app.lyrics.is_empty() {
+        ui.add_space((max_h * 0.2).clamp(12.0, 70.0));
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("No lyrics for this track")
+                    .size(14.5)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "LRCLIB and lyrics.ovh have no match. Play another song, or try again later.",
+                    )
+                    .size(11.5)
+                    .color(theme.text_dim),
+                )
+                .wrap(),
+            );
+        });
+        return;
+    }
+
+    let active = if app.lyrics_synced {
+        app.lyrics
+            .iter()
+            .rposition(|line| line.t >= 0 && line.t <= app.position_ms)
+    } else {
+        None
+    };
+    let active_idx = active.map(|i| i as i64).unwrap_or(-1);
+    let mut seek_to: Option<i64> = None;
+
+    egui::ScrollArea::vertical()
+        .id_salt("lyrics_scroll_inline")
+        .auto_shrink([false, false])
+        .max_height(max_h)
+        .show(ui, |ui| {
+            ui.add_space(8.0);
+            for i in 0..app.lyrics.len() {
+                let text = app.lyrics[i].text.clone();
+                let stamp = app.lyrics[i].t;
+                let is_active = Some(i) == active;
+                let near = active
+                    .map(|a| i + 1 == a || i == a.saturating_sub(1))
+                    .unwrap_or(false);
+                let color = if is_active {
+                    theme.accent
+                } else if near {
+                    theme.text
+                } else {
+                    theme.text_faint
+                };
+                let mut label = RichText::new(text)
+                    .size(if is_active { 19.0 } else { 15.0 })
+                    .color(color);
+                if is_active {
+                    label = label.strong();
+                }
+                let resp = ui.add(
+                    egui::Label::new(label)
+                        .wrap()
+                        .sense(egui::Sense::click()),
+                );
+                if resp.hovered() && !is_active {
+                    ui.painter().rect_filled(
+                        resp.rect.expand2(Vec2::new(6.0, 3.0)),
+                        Rounding::same(8.0),
+                        with_alpha(theme.glass_elevated, 60),
+                    );
+                }
+                if resp.clicked() && stamp >= 0 {
+                    seek_to = Some(stamp);
+                }
+                if is_active && app.lyrics_last_active != active_idx {
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
+                ui.add_space(if is_active { 13.0 } else { 8.0 });
+            }
+            ui.add_space(6.0);
+        });
+
+    if app.lyrics_last_active != active_idx {
+        app.lyrics_last_active = active_idx;
+    }
+    if let Some(ms) = seek_to {
+        app.send_cmd(DaemonCommand::Seek { position_ms: ms });
+    }
+}
+
+fn active_marker(app: &LiteMusicApp) -> i64 {
+    if !app.lyrics_synced || app.lyrics.is_empty() {
+        return -1;
+    }
+    app.lyrics
+        .iter()
+        .rposition(|line| line.t >= 0 && line.t <= app.position_ms)
+        .map(|i| i as i64)
+        .unwrap_or(-1)
+}
+
 pub fn render_prefs_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) {
     if !app.prefs_open {
         return;
@@ -403,9 +823,54 @@ pub fn render_prefs_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &
                     "Reduce motion",
                     "Less spring and equalizer animation",
                 );
+                ui.add_space(6.0);
+                changed |= toggle_row(
+                    ui,
+                    theme,
+                    &mut app.config.window_blur,
+                    "Native window blur",
+                    "Blur the desktop behind the window. Needs a fast GPU.",
+                );
                 if changed {
                     app.config.save();
                 }
+
+                ui.add_space(14.0);
+
+                // -------- Sleep timer --------
+                section_label(ui, theme, "SLEEP TIMER");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let active_minutes = app.sleep_until.and_then(|until| {
+                        until.checked_duration_since(std::time::Instant::now())
+                            .map(|left| (left.as_secs() + 59) / 60)
+                    });
+                    for (label, minutes) in [("Off", 0_u32), ("15m", 15), ("30m", 30), ("60m", 60)] {
+                        let is_on = if minutes == 0 {
+                            app.sleep_until.is_none()
+                        } else {
+                            app.sleep_minutes == minutes
+                        };
+                        if seg_button(ui, theme, label, is_on) {
+                            app.set_sleep_timer(minutes);
+                        }
+                    }
+                    if let Some(left) = active_minutes {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Pauses in {left} min"))
+                                .size(11.0)
+                                .color(theme.text_faint),
+                        );
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Shortcuts:  Space play/pause  ·  N next  ·  P previous  ·  M mute  ·  H home/player  ·  / search")
+                        .size(10.5)
+                        .color(theme.text_faint),
+                );
 
                 ui.add_space(14.0);
 

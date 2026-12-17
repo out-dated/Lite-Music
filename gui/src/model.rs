@@ -79,6 +79,14 @@ impl Track {
     }
 }
 
+/// One lyric line from a public lyrics service. `t` is the start time in ms,
+/// or -1 when the service has no timestamps.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricLine {
+    pub t: i64,
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalCacheInfo {
     pub ext: String,

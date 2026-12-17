@@ -26,7 +26,7 @@
 #include "litemusic/status.h"
 
 #define LM_SUGGEST_MAX_QUERIES 10
-#define LM_SUGGEST_MAX_TRACKS 6
+#define LM_SUGGEST_MAX_TRACKS 100
 #define LM_SUGGEST_DEBOUNCE_MS 250
 
 typedef struct lm_suggest lm_suggest;

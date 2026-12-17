@@ -6,9 +6,11 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>LiteMusic</string>
+    <string>litemusic-gui</string>
     <key>CFBundleIconFile</key>
     <string>icon.icns</string>
+    <key>CFBundleIconName</key>
+    <string>icon</string>
     <key>CFBundleIdentifier</key>
     <string>local.litemusic.player</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -24,7 +26,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>10.15</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

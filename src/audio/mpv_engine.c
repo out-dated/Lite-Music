@@ -75,6 +75,15 @@ static lm_status mpv_load(void *opaque, const char *url, int64_t start_ms,
     const char *args[] = {"loadfile", url, "replace", NULL};
     int code;
 
+    /* Always load paused. The caller resumes with play() when it wants sound.
+     * This stops the first few audio frames from leaking out before a restored
+     * song is moved to its saved spot and paused. */
+    code = mpv_set_property_string(impl->mpv, "pause", "yes");
+    if (code < 0) {
+        lm_err_set(err, "mpv pause-before-load failed: %s",
+                   mpv_error_string(code));
+        return LM_ERR_STATE;
+    }
     code = mpv_command(impl->mpv, args);
     if (code < 0) {
         lm_err_set(err, "mpv loadfile failed: %s", mpv_error_string(code));
@@ -232,13 +241,16 @@ lm_status lm_player_engine_mpv_create(lm_player_engine **out,
         {"cache", "yes"},
         {"cache-pause", "no"},
         {"cache-pause-initial", "no"},
+        /* Keep a small buffer: start sound on the first packets and hold
+         * less memory on small machines. */
         {"cache-secs", "120"},
-        {"demuxer-readahead-secs", "20"},
-        {"demuxer-max-bytes", "128MiB"},
-        {"demuxer-max-back-bytes", "32MiB"},
-        /* A larger audio buffer rides out a busy CPU and a device switch
-         * (for example another output on the Mac) without a gap. */
-        {"audio-buffer", "0.8"},
+        {"demuxer-readahead-secs", "15"},
+        {"demuxer-max-bytes", "48MiB"},
+        {"demuxer-max-back-bytes", "8MiB"},
+        /* One second of decoded audio absorbs CPU spikes when other apps are
+         * busy, so the sound does not crackle or stall. */
+        {"audio-buffer", "1.0"},
+        {"cache-on-disk", "no"},
         {"audio-exclusive", "no"},
         {"audio-stream-silence", "yes"},
         {"network-timeout", "20"},

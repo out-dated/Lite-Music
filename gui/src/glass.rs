@@ -93,7 +93,7 @@ pub fn paint_backdrop(
     painter: &egui::Painter,
     rect: Rect,
     theme: &ThemeTokens,
-    grain: &SurfaceGrain,
+    grain: Option<&SurfaceGrain>,
     artwork_tint: Option<Color32>,
     native_glass: bool,
 ) {
@@ -127,12 +127,14 @@ pub fn paint_backdrop(
         return;
     }
 
-    // Without native blur the tint acts as an opaque fallback.
+    // Without native blur the backdrop must be almost opaque. A see-through
+    // pane over other apps looks dirty and hurts text contrast, mostly in
+    // light mode.
     let tint_alpha = |alpha: u8| -> u8 {
-        alpha.saturating_add(70)
+        alpha.saturating_add(150)
     };
-    let top_col = with_alpha(theme.bg_top, tint_alpha(if theme.dark { 34 } else { 62 }));
-    let bottom_col = with_alpha(theme.bg_bottom, tint_alpha(if theme.dark { 44 } else { 78 }));
+    let top_col = with_alpha(theme.bg_top, tint_alpha(if theme.dark { 38 } else { 62 }));
+    let bottom_col = with_alpha(theme.bg_bottom, tint_alpha(if theme.dark { 46 } else { 76 }));
     let ambient_col = with_alpha(theme.bg_ambient, tint_alpha(if theme.dark { 26 } else { 42 }));
 
     let wash_color = artwork_tint
@@ -185,7 +187,9 @@ pub fn paint_backdrop(
 
     painter.add(Shape::mesh(mesh));
     if !native_glass {
-        grain.paint(painter, rect, theme.grain_alpha);
+        if let Some(grain) = grain {
+            grain.paint(painter, rect, theme.grain_alpha);
+        }
     }
 }
 
@@ -200,44 +204,73 @@ pub fn build_glass_shapes(
     let mut shapes = Vec::with_capacity(5);
     let r = Rounding::same(rounding);
 
-    // 1. Soft depth shadow
-    if level != GlassLevel::Recessed {
-        let spread = match level {
-            GlassLevel::Elevated => 3.5,
-            GlassLevel::Base => 2.0,
-            GlassLevel::Recessed => 0.0,
-        };
-        let shadow_rect = rect.translate(Vec2::new(0.0, 3.0)).expand(spread);
+    // 0. Soft accent halo behind the active panel, like light through ice.
+    if highlighted {
         shapes.push(Shape::rect_filled(
-            shadow_rect,
-            Rounding::same(rounding + spread),
-            with_alpha(theme.shadow, theme.shadow.a() / 2),
+            rect.expand(2.0),
+            Rounding::same(rounding + 2.0),
+            with_alpha(theme.accent, 18),
         ));
     }
 
-    // 2. Frosted translucent body
-    let fill = match level {
+    // 1. Two-layer depth shadow: a wide ambient bloom and a tight contact
+    // line. The pair reads as a thicker pane than one flat shadow.
+    if level != GlassLevel::Recessed {
+        let (spread, drop, ambient): (f32, f32, u8) = match level {
+            GlassLevel::Elevated => (6.0, 6.0, 58),
+            GlassLevel::Base => (3.5, 4.0, 44),
+            GlassLevel::Recessed => (0.0, 0.0, 0),
+        };
+        shapes.push(Shape::rect_filled(
+            rect.translate(Vec2::new(0.0, drop)).expand(spread),
+            Rounding::same(rounding + spread),
+            with_alpha(theme.shadow, ambient),
+        ));
+        shapes.push(Shape::rect_filled(
+            rect.translate(Vec2::new(0.0, 2.0)).expand(1.0),
+            Rounding::same(rounding + 1.0),
+            with_alpha(theme.shadow, theme.shadow.a() * 2 / 3),
+        ));
+    }
+
+    // 2. Frosted translucent body, nudged a little toward white so every
+    // palette reads as clear tinted glass rather than flat paint.
+    let raw = match level {
         GlassLevel::Recessed => theme.glass_recessed,
         GlassLevel::Base => theme.glass_base,
         GlassLevel::Elevated => theme.glass_elevated,
     };
+    let tinted = lerp_color(
+        Color32::from_rgb(raw.r(), raw.g(), raw.b()),
+        Color32::WHITE,
+        if theme.dark { 0.06 } else { 0.10 },
+    );
+    let fill = with_alpha(tinted, raw.a());
     shapes.push(Shape::rect_filled(rect, r, fill));
 
-    // 3. Smooth top specular sheen fading completely to alpha 0 (no mid-card seam!)
-    let inset_x = rounding.clamp(6.0, 18.0);
-    let sheen_h = (rect.height() * 0.40).clamp(16.0, 56.0);
+    // 3. Top frost sheen: thin strips that fade to clear for a soft falloff.
+    let inset_x = rounding.clamp(6.0, 16.0);
+    let sheen_h = (rect.height() * 0.34).clamp(16.0, 64.0);
     if rect.width() > inset_x * 2.0 + 8.0 && rect.height() > sheen_h + 6.0 {
-        let sheen_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + inset_x * 0.5, rect.top() + 1.5),
-            Pos2::new(rect.right() - inset_x * 0.5, rect.top() + sheen_h),
-        );
-        // Rounded fill keeps the panel corners smooth; a square mesh cut
-        // across the rounded body showed sharp corner pieces.
-        shapes.push(Shape::rect_filled(
-            sheen_rect.intersect(rect),
-            Rounding::same((rounding * 0.9).max(6.0)),
-            with_alpha(theme.glass_sheen_top, theme.glass_sheen_top.a() * 2 / 3),
-        ));
+        let strips = 4usize;
+        let strip_h = sheen_h / strips as f32;
+        for i in 0..strips {
+            let f = 1.0 - (i as f32 / strips as f32);
+            let alpha = (theme.glass_sheen_top.a() as f32 * 0.72 * f * f) as u8;
+            if alpha == 0 {
+                continue;
+            }
+            let top = rect.top() + 1.0 + i as f32 * strip_h;
+            let strip = Rect::from_min_max(
+                Pos2::new(rect.left() + inset_x, top),
+                Pos2::new(rect.right() - inset_x, top + strip_h + 0.5),
+            );
+            shapes.push(Shape::rect_filled(
+                strip.intersect(rect),
+                Rounding::ZERO,
+                with_alpha(theme.glass_sheen_top, alpha),
+            ));
+        }
     }
 
     // 4. Crisp outer border
@@ -248,13 +281,24 @@ pub fn build_glass_shapes(
     } else {
         theme.border
     };
-    shapes.push(Shape::rect_stroke(rect, r, Stroke::new(1.3_f32, border_color)));
-    // Inner glass edge: a faint second line gives the liquid refraction look.
+    shapes.push(Shape::rect_stroke(rect, r, Stroke::new(1.2_f32, border_color)));
+    // Inner glass edge: a faint second line gives the pane its thickness.
     if rect.width() > 12.0 && rect.height() > 12.0 {
         shapes.push(Shape::rect_stroke(
-            rect.shrink(1.6),
-            Rounding::same((rounding - 1.6).max(2.0)),
-            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 18)),
+            rect.shrink(1.8),
+            Rounding::same((rounding - 1.8).max(2.0)),
+            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 26)),
+        ));
+    }
+    // Top inner shadow under the rim: the frosted edge catches the light.
+    if rect.width() > 20.0 && rect.height() > 18.0 {
+        let rim_inset = (rounding + 6.0).min(rect.width() * 0.3);
+        shapes.push(Shape::line_segment(
+            [
+                Pos2::new(rect.left() + rim_inset, rect.top() + 2.6),
+                Pos2::new(rect.right() - rim_inset, rect.top() + 2.6),
+            ],
+            Stroke::new(1.0_f32, with_alpha(theme.shadow, 46)),
         ));
     }
 
@@ -558,48 +602,60 @@ pub fn glass_icon_button(
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hovered = response.hovered();
-    let rounding = (size.x.min(size.y) * 0.5).min(14.0);
+    // Light, short ease so hover and press feel soft instead of snapping.
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), hovered, 0.12);
+    let press = if response.is_pointer_button_down_on() { 0.94 } else { 1.0 };
+    let rect = Rect::from_center_size(rect.center(), rect.size() * press);
+    let rounding = (size.x.min(size.y) * 0.34).clamp(8.0, 12.0);
 
-    let bg = if primary_accent {
-        if hovered {
-            lerp_color(theme.accent, Color32::WHITE, 0.14)
-        } else {
-            theme.accent
-        }
-    } else if active {
+    let idle_bg = if active {
         theme.accent_soft
-    } else if hovered {
-        theme.glass_elevated
     } else {
-        with_alpha(theme.glass_base, 170)
+        with_alpha(theme.glass_base, if theme.dark { 110 } else { 150 })
+    };
+    let hover_bg = if primary_accent {
+        lerp_color(theme.accent, Color32::WHITE, 0.12)
+    } else {
+        lerp_color(theme.accent_soft, theme.glass_elevated, 0.35)
+    };
+    let bg = if primary_accent {
+        lerp_color(theme.accent, hover_bg, t)
+    } else {
+        lerp_color(idle_bg, hover_bg, t)
     };
 
-    let border = if primary_accent || active || hovered {
+    let idle_border = if active || primary_accent {
         theme.accent_border
     } else {
-        theme.border_strong
+        with_alpha(theme.border, if theme.dark { 120 } else { 150 })
     };
+    let border = lerp_color(idle_border, theme.accent_border, if primary_accent { 0.0 } else { t });
 
-    ui.painter().rect_filled(rect, Rounding::same(rounding), bg);
-    ui.painter()
-        .rect_stroke(rect, Rounding::same(rounding), Stroke::new(1.0_f32, border));
+    if primary_accent || active || t > 0.02 {
+        ui.painter().rect_filled(rect, Rounding::same(rounding), bg);
+        ui.painter()
+            .rect_stroke(rect, Rounding::same(rounding), Stroke::new(1.0_f32, border));
+    } else {
+        ui.painter().rect_filled(rect, Rounding::same(rounding), bg);
+    }
 
+    let icon_idle = if active { theme.accent } else { theme.text };
     let icon_color = if primary_accent {
         if theme.dark {
             Color32::from_rgb(10, 14, 24)
         } else {
             Color32::WHITE
         }
-    } else if active || hovered {
-        theme.accent
     } else {
-        theme.text
+        lerp_color(icon_idle, theme.accent, t)
     };
 
     paint_icon(
         ui.painter(),
         rect.center(),
-        size.x.min(size.y) * 0.48,
+        size.x.min(size.y) * 0.46,
         icon,
         icon_color,
     );

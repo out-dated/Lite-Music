@@ -43,12 +43,13 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
                                     Vec2::splat(48.0),
                                     egui::Sense::hover(),
                                 );
-                                let track_clone = app.current_track.clone();
+                                // Lend the track for the draw: no clone per frame.
+                                let track_held = app.current_track.take();
                                 app.media.paint_track_artwork(
                                     ui,
                                     art_rect,
                                     10.0,
-                                    track_clone.as_ref(),
+                                    track_held.as_ref(),
                                     theme,
                                     false,
                                 );
@@ -57,7 +58,7 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
 
                                 ui.vertical(|ui| {
                                     ui.set_max_width((left_w - 64.0).max(120.0));
-                                    if let Some(track) = &app.current_track {
+                                    if let Some(track) = &track_held {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(track.display_title())
@@ -100,6 +101,7 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
                                         );
                                     }
                                 });
+                                app.current_track = track_held;
                             },
                         );
 

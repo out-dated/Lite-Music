@@ -211,8 +211,15 @@ static lm_status run_extractor(const char *tool, const char *video_id,
     }
 
     /* Capture stderr to a temp file so we can classify LOGIN_REQUIRED etc. */
-    (void)snprintf(err_path, sizeof(err_path),
-                   "/tmp/litemusic-ytderr-%ld.txt", (long)getpid());
+    {
+        /* A unique name per call: several resolves run at the same time
+         * (play, prefetch), and O_EXCL would fail for all but the first. */
+        static unsigned long serial;
+        unsigned long seq = __sync_fetch_and_add(&serial, 1);
+        (void)snprintf(err_path, sizeof(err_path),
+                       "/tmp/litemusic-ytderr-%ld-%lu.txt", (long)getpid(),
+                       seq);
+    }
     err_fd = open(err_path, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (err_fd < 0) {
         err_fd = -1; /* fall back to /dev/null */
@@ -250,6 +257,11 @@ static lm_status run_extractor(const char *tool, const char *video_id,
         args[n++] = (char *)"-q";
         args[n++] = (char *)"--no-warnings";
         args[n++] = (char *)"--no-playlist";
+        args[n++] = (char *)"--no-check-formats";
+        args[n++] = (char *)"--socket-timeout";
+        args[n++] = (char *)"7";
+        args[n++] = (char *)"--retries";
+        args[n++] = (char *)"0";
         args[n++] = (char *)"-f";
         args[n++] = (char *)"bestaudio/best";
         args[n++] = (char *)"--get-url";

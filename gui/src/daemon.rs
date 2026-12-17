@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::model::Track;
+use crate::model::{LyricLine, Track};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -44,6 +44,13 @@ pub enum DaemonCommand {
     },
     Download {
         video_id: String,
+    },
+    Lyrics {
+        video_id: String,
+        title: String,
+        artists: String,
+        album: String,
+        duration_ms: i64,
     },
     Prefetch {
         video_id: String,
@@ -106,6 +113,12 @@ pub enum DaemonEvent {
         normalize: i32,
         speed: f64,
         pitch_semitones: i32,
+    },
+    Lyrics {
+        video_id: String,
+        source: String,
+        synced: bool,
+        lines: Vec<LyricLine>,
     },
     Status {
         message: String,

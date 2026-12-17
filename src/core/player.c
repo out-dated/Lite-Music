@@ -18,6 +18,7 @@ struct lm_player {
     lm_stream stream;
     int pending_end;
     int pending_error;
+    int retries_done; /* fresh-URL retries after the player failed to load */
     char pending_error_msg[LM_ERR_BUF];
     lm_engine_listener listener; /* registered with the engine, lifetime here */
 };
@@ -47,15 +48,18 @@ static void player_set_error_locked(lm_player *player, const char *message)
     player->pending_error_msg[0] = '\0';
 }
 
-/* Resolve and load one track. Caller holds the lock. */
+/* Resolve and load one track. Caller holds the lock. refresh_mode: 0 = use
+ * any resolved URL, 1 = drop it and resolve fresh, 2 = resolve fresh with
+ * yt-dlp only. */
 static lm_status start_track_locked(lm_player *player, size_t index,
-                                    char err[LM_ERR_BUF])
+                                    int refresh_mode, char err[LM_ERR_BUF])
 {
     const lm_track *track = lm_queue_at(&player->queue, index);
     lm_stream stream;
     lm_status status = LM_ERR_STATE;
     char last_err[LM_ERR_BUF];
     int attempt;
+    int attempts = refresh_mode != 0 ? 1 : 2;
 
     if (track == NULL) {
         lm_err_set(err, "track index %zu is out of range", index);
@@ -67,9 +71,17 @@ static lm_status start_track_locked(lm_player *player, size_t index,
     player->state.error[0] = '\0';
 
     /* One retry for transient resolution failures. */
-    for (attempt = 0; attempt < 2; attempt++) {
-        status = lm_stream_resolver_resolve(player->resolver, track, &stream,
-                                            last_err);
+    for (attempt = 0; attempt < attempts; attempt++) {
+        if (refresh_mode == 2) {
+            status = lm_stream_resolver_refresh_fallback(
+                player->resolver, track, &stream, last_err);
+        } else if (refresh_mode == 1) {
+            status = lm_stream_resolver_refresh(player->resolver, track,
+                                                &stream, last_err);
+        } else {
+            status = lm_stream_resolver_resolve(player->resolver, track,
+                                                &stream, last_err);
+        }
         if (status == LM_OK) {
             break;
         }
@@ -222,9 +234,107 @@ lm_status lm_player_set_queue(lm_player *player, const lm_queue *tracks,
     player->pending_end = 0;
     player->pending_error = 0;
     player->pending_error_msg[0] = '\0';
+    player->retries_done = 0;
     lm_stream_free(&player->stream);
     lm_player_state_set_track(&player->state, NULL);
     lm_player_state_set_status(&player->state, LM_PLAYBACK_IDLE);
+    pthread_mutex_unlock(&player->lock);
+    return LM_OK;
+}
+
+lm_status lm_player_begin_index(lm_player *player, size_t index,
+                                char err[LM_ERR_BUF])
+{
+    const lm_track *track;
+
+    if (player == NULL) {
+        lm_err_set(err, "begin_index: player is NULL");
+        return LM_ERR_INVALID_ARG;
+    }
+    pthread_mutex_lock(&player->lock);
+    track = lm_queue_at(&player->queue, index);
+    if (track == NULL) {
+        pthread_mutex_unlock(&player->lock);
+        lm_err_set(err, "track index %zu is out of range", index);
+        return LM_ERR_INVALID_ARG;
+    }
+    player->retries_done = 0;
+    player->pending_end = 0;
+    player->pending_error = 0;
+    player->pending_error_msg[0] = '\0';
+    player->current = index;
+    player->has_current = 1;
+    player->state.error[0] = '\0';
+    lm_player_state_set_status(&player->state, LM_PLAYBACK_LOADING);
+    if (lm_player_state_set_track(&player->state, track) != 0) {
+        pthread_mutex_unlock(&player->lock);
+        lm_err_set(err, "cannot copy the current track into the state");
+        return LM_ERR_NOMEM;
+    }
+    pthread_mutex_unlock(&player->lock);
+    return LM_OK;
+}
+
+lm_status lm_player_begin_url(lm_player *player, size_t index,
+                              const char *video_id, const lm_stream *stream,
+                              char err[LM_ERR_BUF])
+{
+    return lm_player_begin_url_paused(player, index, video_id, stream, -1,
+                                      err);
+}
+
+lm_status lm_player_begin_url_paused(lm_player *player, size_t index,
+                                     const char *video_id,
+                                     const lm_stream *stream, int paused,
+                                     char err[LM_ERR_BUF])
+{
+    lm_status status;
+    int was_paused;
+    int stay_paused;
+
+    if (player == NULL || stream == NULL || stream->url == NULL) {
+        lm_err_set(err, "begin_url: player or stream is NULL");
+        return LM_ERR_INVALID_ARG;
+    }
+    pthread_mutex_lock(&player->lock);
+    /* A newer play request moved on while this URL resolved. */
+    if (!player->has_current || player->current != index ||
+        player->state.current_track.video_id == NULL ||
+        (video_id != NULL &&
+         strcmp(player->state.current_track.video_id, video_id) != 0)) {
+        pthread_mutex_unlock(&player->lock);
+        lm_err_set(err, "begin_url: this track is no longer current");
+        return LM_ERR_STATE;
+    }
+    was_paused = player->state.status == LM_PLAYBACK_PAUSED;
+    stay_paused = paused > 0 || (paused < 0 && was_paused);
+    player->pending_end = 0;
+    player->pending_error = 0;
+    player->pending_error_msg[0] = '\0';
+    player->state.error[0] = '\0';
+
+    /* The engine loads paused, so no sound leaks before a restored track is
+     * moved to its saved spot. Play now only when sound is wanted. */
+    status = lm_player_engine_load(player->engine, stream->url, 0, err);
+    if (status == LM_OK && !stay_paused) {
+        status = lm_player_engine_play(player->engine, err);
+    }
+    if (status != LM_OK) {
+        player_set_error_locked(player, err);
+        pthread_mutex_unlock(&player->lock);
+        return status;
+    }
+    if (lm_stream_copy(&player->stream, stream) != 0) {
+        lm_err_set(err, "begin_url: out of memory copying the stream");
+        player_set_error_locked(player, err);
+        pthread_mutex_unlock(&player->lock);
+        return LM_ERR_NOMEM;
+    }
+    player->current = index;
+    player->has_current = 1;
+    lm_player_state_set_status(
+        &player->state,
+        stay_paused ? LM_PLAYBACK_PAUSED : LM_PLAYBACK_PLAYING);
     pthread_mutex_unlock(&player->lock);
     return LM_OK;
 }
@@ -239,7 +349,8 @@ lm_status lm_player_play_index(lm_player *player, size_t index,
         return LM_ERR_INVALID_ARG;
     }
     pthread_mutex_lock(&player->lock);
-    status = start_track_locked(player, index, err);
+    player->retries_done = 0;
+    status = start_track_locked(player, index, 0, err);
     pthread_mutex_unlock(&player->lock);
     return status;
 }
@@ -258,14 +369,18 @@ lm_status lm_player_play(lm_player *player, char err[LM_ERR_BUF])
             lm_err_set(err, "play: the queue is empty");
             status = LM_ERR_STATE;
         } else {
-            status = start_track_locked(player, 0, err);
+            player->retries_done = 0;
+            status = start_track_locked(player, 0, 0, err);
         }
     } else if (player->state.status == LM_PLAYBACK_PAUSED ||
                player->state.status == LM_PLAYBACK_STOPPED ||
                player->state.status == LM_PLAYBACK_ERROR) {
         if (player->state.position_ms == 0 &&
             player->state.status == LM_PLAYBACK_ERROR) {
-            status = start_track_locked(player, player->current, err);
+            /* Play after an error resolves a fresh URL, never the one that
+             * just failed. */
+            player->retries_done = 1;
+            status = start_track_locked(player, player->current, 1, err);
         } else {
             status = lm_player_engine_play(player->engine, err);
             if (status == LM_OK) {
@@ -467,7 +582,25 @@ void lm_player_tick(lm_player *player)
     }
     pthread_mutex_lock(&player->lock);
     if (player->pending_error) {
-        player_set_error_locked(player, player->pending_error_msg);
+        /* A URL can stop working before its expiry time, and a fresh one can
+         * fail on a busy network. Before we show an error, drop the URL and
+         * try once with a fresh resolve, then once with yt-dlp only. */
+        if (player->retries_done < 2 && player->has_current &&
+            player->current < player->queue.count) {
+            char retry_err[LM_ERR_BUF];
+            int mode = player->retries_done == 0 ? 1 : 2;
+            retry_err[0] = '\0';
+            player->retries_done++;
+            player->pending_error = 0;
+            player->pending_error_msg[0] = '\0';
+            if (start_track_locked(player, player->current, mode,
+                                   retry_err) == LM_OK) {
+                pthread_mutex_unlock(&player->lock);
+                return;
+            }
+        } else {
+            player_set_error_locked(player, player->pending_error_msg);
+        }
         pthread_mutex_unlock(&player->lock);
         return;
     }
@@ -476,7 +609,8 @@ void lm_player_tick(lm_player *player)
         if (player->current + 1 < player->queue.count) {
             char err[LM_ERR_BUF];
             err[0] = '\0';
-            (void)start_track_locked(player, player->current + 1, err);
+            player->retries_done = 0;
+            (void)start_track_locked(player, player->current + 1, 0, err);
         } else {
             lm_player_state_set_status(&player->state, LM_PLAYBACK_STOPPED);
             if (player->state.duration_ms > 0) {

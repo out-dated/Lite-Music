@@ -1,9 +1,9 @@
 //! Core application state, daemon event loop, keyboard shortcuts, and frame orchestration.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -11,10 +11,10 @@ use crate::daemon::{DaemonClient, DaemonCommand, DaemonEvent};
 use crate::glass::{paint_backdrop, SurfaceGrain};
 use crate::metadata::MediaFetcher;
 use crate::model::{
-    BridgeState, DspSettings, PlaybackStatus, SearchFilter, SearchState, SuggestData, Toast,
-    ToastKind, Track,
+    BridgeState, DspSettings, LyricLine, PlaybackStatus, SearchFilter, SearchState, SuggestData,
+    Toast, ToastKind, Track,
 };
-use crate::motion::MotionState;
+use crate::motion::{ease_out_cubic, MotionState};
 use crate::theme::{GuiConfig, ThemeId, ThemeTokens};
 use crate::views;
 
@@ -34,6 +34,8 @@ pub struct LiteMusicApp {
     pub queue_index: usize,
     pub playback_error: String,
     pub status_banner: String,
+    /// True shows the home page; false shows the full player page.
+    pub show_home: bool,
 
     // Search & discovery state
     pub search_query: String,
@@ -50,10 +52,21 @@ pub struct LiteMusicApp {
     // Feed from listening habits, and the user's local music folder
     pub feed: Vec<Track>,
     pub feed_state: SearchState,
-    pub(crate) feed_seeds: HashSet<String>,
-    pub(crate) feed_requested: bool,
+    pub(crate) feed_queue: VecDeque<String>,
+    pub(crate) feed_seen: HashSet<String>,
+    pub(crate) feed_pending: Option<(String, Instant)>,
+    pub(crate) feed_backoff_until: Option<Instant>,
     pub local_tracks: Vec<Track>,
     pub local_state: SearchState,
+
+    // Lyrics from public services (LRCLIB with a plain-text fallback)
+    pub lyrics: Vec<LyricLine>,
+    pub lyrics_state: SearchState,
+    pub lyrics_open: bool,
+    pub lyrics_source: String,
+    pub lyrics_synced: bool,
+    lyrics_for: String,
+    pub lyrics_last_active: i64,
 
     // DSP & Preferences
     pub dsp_open: bool,
@@ -64,11 +77,27 @@ pub struct LiteMusicApp {
     // Async media/metadata & rendering helpers
     pub media: MediaFetcher,
     pub motion: MotionState,
+    /// Palette cross-fade state for a clean theme change.
+    theme_from: ThemeTokens,
+    theme_to: ThemeTokens,
+    theme_blend: f32,
+    theme_target: ThemeId,
+    /// Sleep timer deadline, if a timer is active.
+    pub sleep_until: Option<Instant>,
+    /// Length of the active sleep timer in minutes (0 = off).
+    pub sleep_minutes: u32,
+    /// True while the native window blur is active (used for the backdrop style).
     pub native_glass: bool,
+    /// True on older or small machines: drops the grain pass and slows the
+    /// equalizer clock so the window stays responsive.
+    pub low_power: bool,
     pub grain: Option<SurfaceGrain>,
     pub toasts: Vec<Toast>,
     pub last_applied_theme: Option<(ThemeId, bool)>,
     fullscreen: bool,
+    glass_installed: bool,
+    blur_allowed: bool,
+    blur_env: bool,
     resume_video: String,
     resume_slot: i64,
 }
@@ -76,9 +105,19 @@ pub struct LiteMusicApp {
 impl LiteMusicApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = GuiConfig::load();
-        let native_glass = std::env::var_os("LITEMUSIC_NO_GLASS").is_none()
+        let low_power = detect_low_power();
+        let glass_installed = std::env::var_os("LITEMUSIC_NO_GLASS").is_none()
             && crate::macos::install_window_glass(cc);
+        // The native blur costs a full-window GPU pass per frame. It is off
+        // unless the user turns it on in Preferences (or LITEMUSIC_BLUR=1).
+        let blur_allowed = std::env::var_os("LITEMUSIC_NO_BLUR").is_none();
+        let blur_env = std::env::var_os("LITEMUSIC_BLUR").is_some();
+        let native_glass =
+            glass_installed && blur_allowed && (config.window_blur || blur_env);
+        crate::macos::set_window_blur(native_glass);
+        eprintln!("[glass] native blur {}", if native_glass { "on" } else { "off" });
         let theme = ThemeTokens::for_id(config.theme);
+        let config_theme = config.theme;
         theme.apply_to_egui(&cc.egui_ctx, config.compact_density);
 
         let daemon = Arc::new(DaemonClient::new());
@@ -104,6 +143,7 @@ impl LiteMusicApp {
             queue_index: 0,
             playback_error: String::new(),
             status_banner: String::new(),
+            show_home: std::env::var_os("LITEMUSIC_PLAYER").is_none(),
             search_query: String::new(),
             committed_query: String::new(),
             full_search_committed: false,
@@ -116,10 +156,20 @@ impl LiteMusicApp {
             recent_tracks: load_history(),
             feed: load_feed_cache(),
             feed_state: SearchState::Idle,
-            feed_seeds: HashSet::new(),
-            feed_requested: false,
+            feed_queue: VecDeque::new(),
+            feed_seen: HashSet::new(),
+            feed_pending: None,
+            feed_backoff_until: None,
             local_tracks: Vec::new(),
             local_state: SearchState::Idle,
+            lyrics: Vec::new(),
+            lyrics_state: SearchState::Idle,
+            // LITEMUSIC_LYRICS=1 opens the panel at start (used for screenshots).
+            lyrics_open: std::env::var_os("LITEMUSIC_LYRICS").is_some(),
+            lyrics_source: String::new(),
+            lyrics_synced: false,
+            lyrics_for: String::new(),
+            lyrics_last_active: -1,
             dsp_open: false,
             dsp: DspSettings::default(),
             prefs_open: false,
@@ -127,10 +177,22 @@ impl LiteMusicApp {
             config,
             media: MediaFetcher::new(),
             motion: MotionState::default(),
+            theme_from: theme.clone(),
+            theme_to: theme,
+            theme_blend: 1.0,
+            theme_target: config_theme,
+            sleep_until: None,
+            sleep_minutes: 0,
             native_glass,
-            grain: Some(SurfaceGrain::new(&cc.egui_ctx)),
+            low_power,
+            // The grain pass is off: it costs a full-window blend each frame
+            // and the soft gradient already gives a clean frosted look.
+            grain: None,
             toasts: Vec::new(),
             fullscreen: false,
+            glass_installed,
+            blur_allowed,
+            blur_env,
             resume_video: String::new(),
             resume_slot: -1,
         };
@@ -157,6 +219,12 @@ impl LiteMusicApp {
             app.toast(ToastKind::Error, format!("Backend unavailable: {bridge_error}"));
         }
 
+        if app.lyrics_open {
+            if let Some(track) = app.current_track.clone() {
+                app.request_lyrics(&track);
+            }
+        }
+
         // Local folders load from the disk quickly, so the list is ready on
         // the first frame with no network wait.
         app.scan_local_folder(&cc.egui_ctx);
@@ -165,64 +233,224 @@ impl LiteMusicApp {
     }
 
     pub fn theme(&self) -> ThemeTokens {
-        ThemeTokens::for_id(self.config.theme)
+        if self.theme_blend >= 1.0 {
+            self.theme_to.clone()
+        } else {
+            ThemeTokens::lerp(
+                &self.theme_from,
+                &self.theme_to,
+                ease_out_cubic(self.theme_blend),
+            )
+        }
     }
 
-    /// Ask the server for songs near the listening history. Two seeds are
-    /// enough: each suggest answer holds a full row of related songs.
+    /// Set a sleep timer. Zero turns it off. The app pauses at the deadline.
+    pub fn set_sleep_timer(&mut self, minutes: u32) {
+        if minutes == 0 {
+            self.sleep_until = None;
+            self.sleep_minutes = 0;
+            self.toast(ToastKind::Info, "Sleep timer off".to_string());
+        } else {
+            self.sleep_until = Some(Instant::now() + Duration::from_secs(minutes as u64 * 60));
+            self.sleep_minutes = minutes;
+            self.toast(
+                ToastKind::Info,
+                format!("Sleep timer set for {minutes} minutes"),
+            );
+        }
+    }
+
+    /// Ask YouTube for the first page of the feed.
     pub fn request_feed(&mut self) {
-        if !self.config.feed_enabled || self.feed_requested {
+        self.request_more_feed();
+    }
+
+    /// Ask for one more page of suggestions. The home page calls this when
+    /// the user scrolls near the bottom, so the feed keeps going.
+    pub fn request_more_feed(&mut self) {
+        if !self.config.feed_enabled || self.feed_pending.is_some() {
             return;
         }
-        if self.recent_tracks.is_empty() {
-            return;
-        }
-        let mut seeds: Vec<String> = Vec::new();
-        for track in self.recent_tracks.iter().take(2) {
-            let seed = format!("{} {}", track.display_title(), track.display_artists());
-            if seed.trim().len() > 3 {
-                seeds.push(seed);
+        if let Some(until) = self.feed_backoff_until {
+            if Instant::now() < until {
+                return;
             }
         }
-        if seeds.is_empty() {
+        if self.feed_queue.is_empty() {
+            self.refill_feed_seeds();
+        }
+        self.send_next_feed_seed();
+    }
+
+    fn queue_feed_seed(&mut self, raw: &str) {
+        let seed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if seed.len() <= 3 {
             return;
         }
-        self.feed_requested = true;
-        self.feed_state = SearchState::Loading;
-        for seed in seeds {
-            self.feed_seeds.insert(seed.clone());
-            let _ = self.daemon.send(DaemonCommand::Suggest { query: seed });
+        if self.feed_seen.insert(seed.clone()) {
+            self.feed_queue.push_back(seed);
         }
+    }
+
+    /// Build a new row of seeds from the newest songs when the queue runs dry.
+    fn refill_feed_seeds(&mut self) {
+        let mut seeds: Vec<String> = Vec::new();
+        for track in &self.recent_tracks {
+            seeds.push(format!(
+                "{} {}",
+                track.display_title(),
+                track.display_artists()
+            ));
+        }
+        for track in self.feed.iter().rev().take(40) {
+            seeds.push(format!(
+                "{} {}",
+                track.display_title(),
+                track.display_artists()
+            ));
+        }
+        for track in self.local_tracks.iter().take(16) {
+            seeds.push(format!(
+                "{} {}",
+                track.display_title(),
+                track.display_artists()
+            ));
+        }
+        for prompt in ["Phonk", "Funk", "Daft Punk", "Nujabes", "Tame Impala", "Lo-fi"] {
+            seeds.push(prompt.to_string());
+        }
+        for seed in seeds {
+            self.queue_feed_seed(&seed);
+        }
+        // All seeds are used? Start the rounds again. The feed never ends.
+        if self.feed_queue.is_empty() {
+            self.feed_seen.clear();
+            let first: Vec<String> = self
+                .recent_tracks
+                .iter()
+                .take(8)
+                .map(|t| format!("{} {}", t.display_title(), t.display_artists()))
+                .chain(
+                    ["Phonk", "Funk", "Daft Punk", "Nujabes", "Tame Impala", "Lo-fi"]
+                        .iter()
+                        .map(|p| p.to_string()),
+                )
+                .collect();
+            for seed in first {
+                self.queue_feed_seed(&seed);
+            }
+        }
+    }
+
+    fn send_next_feed_seed(&mut self) {
+        let Some(seed) = self.feed_queue.pop_front() else {
+            return;
+        };
+        if self.feed.is_empty() {
+            self.feed_state = SearchState::Loading;
+        }
+        self.feed_pending = Some((seed.clone(), Instant::now()));
+        let _ = self.daemon.send(DaemonCommand::Suggest { query: seed });
     }
 
     /// True when this suggest answer belongs to the feed, not to the search box.
     pub fn is_feed_answer(&self, query: &str) -> bool {
-        self.feed_seeds.contains(query.trim())
+        self.feed_pending
+            .as_ref()
+            .map(|(seed, _)| seed == query.trim())
+            .unwrap_or(false)
     }
 
-    pub fn absorb_feed_answer(&mut self, ctx: &egui::Context, tracks: Vec<Track>) {
-        let recent: HashSet<&str> = self
+    pub fn absorb_feed_answer(
+        &mut self,
+        ctx: &egui::Context,
+        query: &str,
+        queries: Vec<String>,
+        tracks: Vec<Track>,
+    ) {
+        if !self.is_feed_answer(query) {
+            return;
+        }
+        self.feed_pending = None;
+
+        let recent: HashSet<String> = self
             .recent_tracks
             .iter()
-            .map(|t| t.video_id.as_str())
+            .map(|t| t.video_id.clone())
             .collect();
+        let mut known: HashSet<String> =
+            self.feed.iter().map(|t| t.video_id.clone()).collect();
         let mut added = 0usize;
         for track in tracks {
-            if self.feed.iter().any(|t| t.video_id == track.video_id)
-                || recent.contains(track.video_id.as_str())
+            if track.video_id.is_empty()
+                || recent.contains(&track.video_id)
+                || !known.insert(track.video_id.clone())
             {
                 continue;
             }
-            self.media.ensure_artwork(ctx, &track);
+            // Artwork starts downloading only when its tile is visible.
             self.feed.push(track);
             added += 1;
-            if self.feed.len() >= 14 {
-                break;
-            }
         }
+
+        // Related searches are the seeds for the next pages.
+        let has_queries = !queries.is_empty();
+        for q in queries {
+            self.queue_feed_seed(&q);
+        }
+        // Song names also work as seeds, so the feed keeps going even when
+        // YouTube sends no related searches.
+        let names: Vec<String> = self
+            .feed
+            .iter()
+            .rev()
+            .take(8)
+            .map(|t| format!("{} {}", t.display_title(), t.display_artists()))
+            .collect();
+        for name in names {
+            self.queue_feed_seed(&name);
+        }
+
         if added > 0 {
             self.feed_state = SearchState::Ready;
             save_feed_cache(&self.feed);
+        } else if self.feed.is_empty() {
+            self.feed_state = SearchState::Loading;
+        }
+        if added == 0 && !has_queries {
+            // Empty or failed answer: wait a little before the next try.
+            self.feed_backoff_until = Some(Instant::now() + Duration::from_millis(1500));
+        }
+        ctx.request_repaint();
+    }
+
+    /// Ask the server for lyrics of one track. The lookup uses public
+    /// services (LRCLIB, then lyrics.ovh), so it needs no account or key.
+    pub fn request_lyrics(&mut self, track: &Track) {
+        if self.lyrics_for == track.video_id {
+            return;
+        }
+        self.lyrics_for = track.video_id.clone();
+        self.lyrics.clear();
+        self.lyrics_source.clear();
+        self.lyrics_synced = false;
+        self.lyrics_last_active = -1;
+        self.lyrics_state = SearchState::Loading;
+        self.send_cmd(DaemonCommand::Lyrics {
+            video_id: track.video_id.clone(),
+            title: track.display_title().to_string(),
+            artists: track.display_artists().to_string(),
+            album: track.display_album().unwrap_or("").to_string(),
+            duration_ms: track.duration_ms,
+        });
+    }
+
+    pub fn toggle_lyrics(&mut self) {
+        self.lyrics_open = !self.lyrics_open;
+        if self.lyrics_open {
+            if let Some(track) = self.current_track.clone() {
+                self.request_lyrics(&track);
+            }
         }
     }
 
@@ -284,6 +512,13 @@ impl LiteMusicApp {
     }
 
     pub fn handle_daemon_events(&mut self, ctx: &egui::Context) {
+        // A feed request may be lost when the search box sends its own
+        // suggest query. Free the slot after a few seconds so the feed moves on.
+        if let Some((_, at)) = &self.feed_pending {
+            if at.elapsed() > Duration::from_secs(6) {
+                self.feed_pending = None;
+            }
+        }
         for event in self.daemon.poll_events() {
             match event {
                 DaemonEvent::Ready { .. } => {
@@ -320,6 +555,11 @@ impl LiteMusicApp {
                     // Keep the restored song on screen while it loads.
                     if track.is_some() {
                         self.current_track = track;
+                    }
+                    if self.lyrics_open || !self.show_home {
+                        if let Some(t) = self.current_track.clone() {
+                            self.request_lyrics(&t);
+                        }
                     }
                     self.maybe_save_resume();
                 }
@@ -364,7 +604,7 @@ impl LiteMusicApp {
                     tracks,
                 } => {
                     if self.is_feed_answer(&query) {
-                        self.absorb_feed_answer(ctx, tracks);
+                        self.absorb_feed_answer(ctx, &query, queries, tracks);
                         continue;
                     }
                     let q_trim = query.trim();
@@ -413,6 +653,24 @@ impl LiteMusicApp {
                         speed,
                         pitch_semitones,
                     };
+                }
+                DaemonEvent::Lyrics {
+                    video_id,
+                    source,
+                    synced,
+                    lines,
+                } => {
+                    if video_id == self.lyrics_for {
+                        self.lyrics_state = if lines.is_empty() {
+                            SearchState::Error
+                        } else {
+                            SearchState::Ready
+                        };
+                        self.lyrics = lines;
+                        self.lyrics_source = source;
+                        self.lyrics_synced = synced;
+                        self.lyrics_last_active = -1;
+                    }
                 }
                 DaemonEvent::Status { message } => {
                     self.status_banner = message.clone();
@@ -532,6 +790,8 @@ impl LiteMusicApp {
     }
 
     pub fn play_track(&mut self, ctx: &egui::Context, track: Track) {
+        // A play opens the full player page, so the home page is hidden.
+        self.show_home = false;
         self.media.ensure_artwork(ctx, &track);
         self.media.ensure_metadata(ctx, &track);
         self.record_recent_track(&track);
@@ -543,6 +803,7 @@ impl LiteMusicApp {
         self.playback_error.clear();
         self.status_banner = "Resolving audio...".to_string();
         self.current_track = Some(track.clone());
+        self.request_lyrics(&track);
 
         if let Some(idx) = self
             .queue
@@ -574,7 +835,9 @@ impl LiteMusicApp {
         }
     }
 
-    pub fn filtered_results(&self) -> Vec<(usize, Track)> {
+    /// Original indices of the search results that pass the active filter.
+    /// No track is cloned, so this is cheap enough to call each frame.
+    pub fn filtered_indices(&self) -> Vec<usize> {
         self.search_results
             .iter()
             .enumerate()
@@ -582,14 +845,28 @@ impl LiteMusicApp {
                 let is_cached = self.media.local_cache_for(&t.video_id).is_some();
                 self.search_filter.matches(t, is_cached)
             })
-            .map(|(idx, t)| (idx, t.clone()))
+            .map(|(idx, _)| idx)
             .collect()
+    }
+
+    pub fn filtered_len(&self) -> usize {
+        self.search_results
+            .iter()
+            .filter(|t| {
+                let is_cached = self.media.local_cache_for(&t.video_id).is_some();
+                self.search_filter.matches(t, is_cached)
+            })
+            .count()
     }
 
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
         let wants_text = ctx.wants_keyboard_input();
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.lyrics_open {
+                self.lyrics_open = false;
+                return;
+            }
             if self.dsp_open {
                 self.dsp_open = false;
                 return;
@@ -607,6 +884,16 @@ impl LiteMusicApp {
                 });
                 return;
             }
+            if !self.show_home {
+                self.show_home = true;
+                return;
+            }
+        }
+
+        // Cmd+L opens or closes the lyrics panel.
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::L)) {
+            self.toggle_lyrics();
+            return;
         }
 
         // `/` activates search and slides the lower-mid bar smoothly upward
@@ -619,6 +906,33 @@ impl LiteMusicApp {
         if !wants_text && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
             self.send_cmd(DaemonCommand::Toggle);
             return;
+        }
+
+        // Single-key shortcuts: N next, P previous, M mute, H home/player.
+        if !wants_text && !ctx.input(|i| i.modifiers.command) {
+            if ctx.input(|i| i.key_pressed(egui::Key::N)) {
+                self.send_cmd(DaemonCommand::Next);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::P)) {
+                self.send_cmd(DaemonCommand::Prev);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::M)) {
+                let next_vol = if self.volume == 0 {
+                    self.unmuted_volume.max(25)
+                } else {
+                    self.unmuted_volume = self.volume;
+                    0
+                };
+                self.volume = next_vol;
+                self.send_cmd(DaemonCommand::Volume { volume: next_vol });
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                self.show_home = !self.show_home;
+                return;
+            }
         }
 
         // Left / Right jump 10 s, Up / Down change the volume.
@@ -654,17 +968,17 @@ impl LiteMusicApp {
 
         // Arrow navigation inside active search results
         if self.motion.is_search_active() && !self.search_results.is_empty() {
-            let filtered = self.filtered_results();
+            let filtered = self.filtered_indices();
             if !filtered.is_empty() {
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
                     let pos = filtered
                         .iter()
-                        .position(|(idx, _)| *idx == self.selected_index)
+                        .position(|idx| *idx == self.selected_index)
                         .unwrap_or(0);
                     let next = (pos + 1).min(filtered.len() - 1);
-                    self.selected_index = filtered[next].0;
-                    let selected_track = &filtered[next].1;
-                    self.media.ensure_metadata(ctx, selected_track);
+                    self.selected_index = filtered[next];
+                    let selected_track = self.search_results[filtered[next]].clone();
+                    self.media.ensure_metadata(ctx, &selected_track);
                     if wants_text
                         && self.committed_query.trim().eq_ignore_ascii_case(self.search_query.trim())
                     {
@@ -677,12 +991,12 @@ impl LiteMusicApp {
                 } else if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
                     let pos = filtered
                         .iter()
-                        .position(|(idx, _)| *idx == self.selected_index)
+                        .position(|idx| *idx == self.selected_index)
                         .unwrap_or(0);
                     let prev = pos.saturating_sub(1);
-                    self.selected_index = filtered[prev].0;
-                    let selected_track = &filtered[prev].1;
-                    self.media.ensure_metadata(ctx, selected_track);
+                    self.selected_index = filtered[prev];
+                    let selected_track = self.search_results[filtered[prev]].clone();
+                    self.media.ensure_metadata(ctx, &selected_track);
                     if wants_text
                         && self.committed_query.trim().eq_ignore_ascii_case(self.search_query.trim())
                     {
@@ -730,6 +1044,18 @@ fn save_history(tracks: &[Track]) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(tracks) {
+        write_in_background(path, text);
+    }
+}
+
+/// Write a small state file off the UI thread, so disk I/O never drops a
+/// frame. Falls back to a direct write outside a Tokio runtime.
+fn write_in_background(path: PathBuf, text: String) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            let _ = std::fs::write(path, text);
+        });
+    } else {
         let _ = std::fs::write(path, text);
     }
 }
@@ -776,7 +1102,7 @@ fn save_feed_cache(tracks: &[Track]) {
         tracks: tracks.to_vec(),
     };
     if let Ok(text) = serde_json::to_string(&cache) {
-        let _ = std::fs::write(path, text);
+        write_in_background(path, text);
     }
 }
 
@@ -875,13 +1201,19 @@ fn save_resume(track: &Track, position_ms: i64) {
 
 /// Debug aid: `LITEMUSIC_SHOT=1` saves one frame to /tmp/lm-shot.ppm.
 fn debug_screenshot(ctx: &egui::Context) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::OnceLock;
     static FRAMES: AtomicUsize = AtomicUsize::new(0);
+    static START: OnceLock<Instant> = OnceLock::new();
+    static SHOT: AtomicBool = AtomicBool::new(false);
     if std::env::var_os("LITEMUSIC_SHOT").is_none() {
         return;
     }
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
-    if n == 3 {
+    let start = START.get_or_init(Instant::now);
+    // Wait a few seconds, so a network panel such as lyrics can fill in.
+    let ready = n >= 3 && start.elapsed().as_millis() >= 9000;
+    if ready && !SHOT.swap(true, Ordering::Relaxed) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
     let shot = ctx.input(|i| {
@@ -900,14 +1232,62 @@ fn debug_screenshot(ctx: &egui::Context) {
     }
 }
 
+/// Old or small machines get the lean render path: no grain texture and a
+/// slower equalizer clock. The painted backdrop and all controls stay the same.
+fn detect_low_power() -> bool {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    let mem_gib = std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .map(|bytes| bytes / (1024 * 1024 * 1024))
+        .unwrap_or(8);
+    cores <= 4 || mem_gib < 8
+}
+
 impl eframe::App for LiteMusicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         debug_screenshot(ctx);
         // Re-apply egui style only when theme or density changes
         let desired = (self.config.theme, self.config.compact_density);
         if self.last_applied_theme != Some(desired) {
-            self.theme().apply_to_egui(ctx, self.config.compact_density);
+            ThemeTokens::for_id(self.config.theme)
+                .apply_to_egui(ctx, self.config.compact_density);
             self.last_applied_theme = Some(desired);
+        }
+
+        // Start a smooth cross-fade when the selected palette changes.
+        if self.theme_target != self.config.theme {
+            self.theme_from = self.theme();
+            self.theme_to = ThemeTokens::for_id(self.config.theme);
+            self.theme_target = self.config.theme;
+            self.theme_blend = 0.0;
+        }
+        if self.theme_blend < 1.0 {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            self.theme_blend = (self.theme_blend + dt / 0.30).min(1.0);
+            ctx.request_repaint();
+        }
+
+        // Sleep timer pauses the music when it runs out.
+        if let Some(until) = self.sleep_until {
+            let now = Instant::now();
+            if now >= until {
+                self.sleep_until = None;
+                self.sleep_minutes = 0;
+                if matches!(
+                    self.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Loading
+                ) {
+                    self.send_cmd(DaemonCommand::Toggle);
+                }
+                self.toast(ToastKind::Info, "Sleep timer ended. Music paused.".to_string());
+            } else {
+                ctx.request_repaint_after(until - now);
+            }
         }
 
         self.handle_daemon_events(ctx);
@@ -928,6 +1308,7 @@ impl eframe::App for LiteMusicApp {
             ctx,
             self.config.reduce_motion,
             self.status == PlaybackStatus::Playing,
+            self.low_power,
         );
 
         let theme = self.theme();
@@ -938,29 +1319,35 @@ impl eframe::App for LiteMusicApp {
         };
 
         // In full screen there is no desktop to blur, so the app paints its
-        // own opaque glass colour instead of showing black.
+        // own opaque glass colour instead of showing black. The blur also
+        // turns off there: it would only sample black.
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        if fullscreen != self.fullscreen {
+        let blur_now = self.glass_installed
+            && self.blur_allowed
+            && (self.config.window_blur || self.blur_env)
+            && !fullscreen;
+        if fullscreen != self.fullscreen || blur_now != self.native_glass {
             self.fullscreen = fullscreen;
-            crate::macos::set_window_blur(!fullscreen);
+            if blur_now != self.native_glass {
+                crate::macos::set_window_blur(blur_now);
+                self.native_glass = blur_now;
+            }
         }
 
         // Paint atmospheric liquid-glass backdrop across entire viewport
         let screen_rect = ctx.screen_rect();
-        if let Some(grain) = &self.grain {
-            let bg_painter = ctx.layer_painter(egui::LayerId::background());
-            if fullscreen {
-                bg_painter.rect_filled(screen_rect, egui::Rounding::ZERO, theme.bg_bottom);
-            }
-            paint_backdrop(
-                &bg_painter,
-                screen_rect,
-                &theme,
-                grain,
-                active_tint,
-                self.native_glass && !fullscreen,
-            );
+        let bg_painter = ctx.layer_painter(egui::LayerId::background());
+        if fullscreen {
+            bg_painter.rect_filled(screen_rect, egui::Rounding::ZERO, theme.bg_bottom);
         }
+        paint_backdrop(
+            &bg_painter,
+            screen_rect,
+            &theme,
+            self.grain.as_ref(),
+            active_tint,
+            self.native_glass && !fullscreen,
+        );
 
         // Chrome & panels
         views::top_bar::render(self, ctx, &theme);
@@ -968,10 +1355,15 @@ impl eframe::App for LiteMusicApp {
         views::queue::render(self, ctx, &theme);
         views::stage::render(self, ctx, &theme);
         views::overlays::render_dsp_window(self, ctx, &theme);
+        views::overlays::render_lyrics_window(self, ctx, &theme);
         views::overlays::render_prefs_window(self, ctx, &theme);
         views::overlays::render_toasts(self, ctx, &theme);
 
         // No idle repaint: the glass is costly, so draw only on input or animation.
+        // Screenshot mode keeps a slow frame clock, so a late panel is captured.
+        if std::env::var_os("LITEMUSIC_SHOT").is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

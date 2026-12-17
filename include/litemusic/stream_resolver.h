@@ -25,6 +25,7 @@ typedef struct lm_stream {
     int64_t expires_at_unix_ms;   /* when the URL expires (0 = unknown) */
     int itag;                     /* format itag from YouTube */
     int bitrate;                  /* bitrate in kbps */
+    int from_cache;               /* 1 when the URL came from the URL cache */
 } lm_stream;
 
 void lm_stream_init(lm_stream *stream);
@@ -47,6 +48,14 @@ typedef struct lm_stream_resolver_ops {
     lm_status (*resolve)(void *impl, const lm_track *track,
                          lm_stream *out, char err[LM_ERR_BUF]);
     void (*destroy)(void *impl);
+    /* Optional: drop the cached URL and resolve a fresh one. NULL means
+     * the same as resolve. */
+    lm_status (*refresh)(void *impl, const lm_track *track, lm_stream *out,
+                         char err[LM_ERR_BUF]);
+    /* Optional: skip InnerTube and resolve a fresh URL with yt-dlp only.
+     * Used when a fresh InnerTube URL will not load in the player. */
+    lm_status (*refresh_fallback)(void *impl, const lm_track *track,
+                                  lm_stream *out, char err[LM_ERR_BUF]);
 } lm_stream_resolver_ops;
 
 /* Open resolver using InnerTube player API with optional yt-dlp fallback.
@@ -73,6 +82,12 @@ lm_status lm_stream_resolver_resolve(lm_stream_resolver *resolver,
 lm_status lm_stream_resolver_refresh(lm_stream_resolver *resolver,
                                      const lm_track *track,
                                      lm_stream *out, char err[LM_ERR_BUF]);
+
+/* Force refresh of the stream URL with yt-dlp only, skipping InnerTube. */
+lm_status lm_stream_resolver_refresh_fallback(lm_stream_resolver *resolver,
+                                              const lm_track *track,
+                                              lm_stream *out,
+                                              char err[LM_ERR_BUF]);
 
 /* Resolve a track in the background and cache the URL, so the next play
  * command for it does not wait on InnerTube or yt-dlp. */

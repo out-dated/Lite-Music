@@ -148,7 +148,9 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
                     ui.add_space(8.0);
 
                     let row_h = if app.config.compact_density { 50.0 } else { 58.0 };
-                    let queue_snapshot = app.queue.clone();
+                    // Move the list out for the draw, so no track is cloned
+                    // on each frame.
+                    let queue_snapshot = std::mem::take(&mut app.queue);
                     let eq_phase = app.motion.eq_phase;
                     let is_playing = app.status == PlaybackStatus::Playing;
                     let active_idx = app.queue_index;
@@ -282,6 +284,7 @@ pub fn render(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &ThemeTokens) 
                                 ui.add_space(4.0);
                             }
                         });
+                    app.queue = queue_snapshot;
                 },
             );
         });

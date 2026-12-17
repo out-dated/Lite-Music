@@ -7,6 +7,10 @@ endif()
 
 project(LiteMusic VERSION 0.5.0 LANGUAGES C)
 
+if(APPLE)
+    enable_language(OBJC)
+endif()
+
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
@@ -75,6 +79,7 @@ add_library(litemusic_net STATIC
     src/net/stream_resolver.c
     src/net/ytdlp.c
     src/net/search_suggest.c
+    src/net/lyrics.c
 )
 target_include_directories(litemusic_net PUBLIC include)
 target_link_libraries(litemusic_net PUBLIC litemusic_core yyjson CURL::libcurl)
@@ -122,8 +127,10 @@ if(LITEMUSIC_ENABLE_MPV AND LITEMUSIC_MPV_LIBRARY AND LITEMUSIC_MPV_INCLUDE_DIR)
         IMPORTED_LOCATION "${LITEMUSIC_MPV_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${LITEMUSIC_MPV_INCLUDE_DIR}")
     get_filename_component(MPV_LIB_DIR "${LITEMUSIC_MPV_LIBRARY}" DIRECTORY)
-    # The library uses @rpath for its own dependencies, so add its folder.
-    target_link_options(mpv_external INTERFACE "-Wl,-rpath,${MPV_LIB_DIR}")
+    # The library and its helper frameworks use @rpath, so add both folders.
+    target_link_options(mpv_external INTERFACE
+        "-Wl,-rpath,${MPV_LIB_DIR}"
+        "-Wl,-rpath,${MPV_LIB_DIR}/../Frameworks")
     set(MPV_TARGET mpv_external)
     set(MPV_VERSION "external ${LITEMUSIC_MPV_LIBRARY}")
 elseif(LITEMUSIC_ENABLE_MPV AND PkgConfig_FOUND)
@@ -137,6 +144,13 @@ add_library(litemusic_audio STATIC
     src/audio/player_engine.c
     src/audio/mpv_engine.c
 )
+if(APPLE)
+    target_sources(litemusic_audio PRIVATE src/audio/mpv_swift_stub.m)
+    target_link_libraries(litemusic_audio PUBLIC "-framework Foundation")
+    target_link_options(litemusic_audio INTERFACE
+        "-Wl,-u,_OBJC_CLASS_$__TtC5swift11Application"
+        "-Wl,-u,_OBJC_CLASS_$__TtC5swift6AppHub")
+endif()
 target_include_directories(litemusic_audio PUBLIC include)
 target_link_libraries(litemusic_audio PUBLIC litemusic_core Threads::Threads)
 target_compile_options(litemusic_audio PRIVATE ${LITEMUSIC_WARNINGS})

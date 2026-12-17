@@ -18,7 +18,7 @@
 #define LM_PLAYER_URL \
     "https://www.youtube.com/youtubei/v1/player?key=%s&prettyPrint=false"
 
-#define LM_RESOLVER_CACHE_SLOTS 8
+#define LM_RESOLVER_CACHE_SLOTS 64
 #define LM_SW_JS_DATA_URL "https://www.youtube.com/sw.js_data"
 
 typedef struct cached_stream {
@@ -50,10 +50,16 @@ typedef struct resolver_impl {
 
 static lm_status resolver_resolve(void *impl, const lm_track *track,
                                   lm_stream *out, char err[LM_ERR_BUF]);
+static lm_status resolver_refresh(void *impl, const lm_track *track,
+                                  lm_stream *out, char err[LM_ERR_BUF]);
+static lm_status resolver_refresh_fallback(void *impl, const lm_track *track,
+                                           lm_stream *out,
+                                           char err[LM_ERR_BUF]);
 static void resolver_destroy(void *impl);
 
-static const lm_stream_resolver_ops innertube_ops = {resolver_resolve,
-                                                      resolver_destroy};
+static const lm_stream_resolver_ops innertube_ops = {
+    resolver_resolve, resolver_destroy, resolver_refresh,
+    resolver_refresh_fallback};
 
 void lm_stream_init(lm_stream *stream)
 {
@@ -89,6 +95,7 @@ lm_status lm_stream_copy(lm_stream *dst, const lm_stream *src)
     tmp.expires_at_unix_ms = src->expires_at_unix_ms;
     tmp.itag = src->itag;
     tmp.bitrate = src->bitrate;
+    tmp.from_cache = src->from_cache;
     lm_stream_free(dst);
     *dst = tmp;
     return LM_OK;
@@ -653,9 +660,10 @@ static lm_status try_ytdlp_resolve(resolver_impl *impl, const lm_track *track,
     return LM_OK;
 }
 
-/* Resolve with impl->lock held. */
+/* Resolve with impl->lock held. ytdlp_only skips InnerTube. */
 static lm_status resolve_locked(resolver_impl *impl, const lm_track *track,
-                                lm_stream *out, char err[LM_ERR_BUF])
+                                lm_stream *out, char err[LM_ERR_BUF],
+                                int ytdlp_only)
 {
     cached_stream *cached = cache_find(impl, track->video_id);
     char local_path[2048];
@@ -705,6 +713,7 @@ static lm_status resolve_locked(resolver_impl *impl, const lm_track *track,
         tmp.itag = 0;
         tmp.bitrate = 0;
         tmp.expires_at_unix_ms = cached->expires_at;
+        tmp.from_cache = 1;
         if (tmp.url == NULL) {
             lm_stream_free(&tmp);
             lm_err_set(err, "resolve: out of memory copying the cached URL");
@@ -732,10 +741,15 @@ static lm_status resolve_locked(resolver_impl *impl, const lm_track *track,
 
     /* VISIONOS answers in well under a second with a direct audio URL. Try
      * it first, then fall back to yt-dlp for videos it will not open. */
-    status = try_innertube_resolve(impl, track, out, err);
-    if (status == LM_OK) {
-        cache_store(impl, track->video_id, out);
-        return LM_OK;
+    if (!ytdlp_only) {
+        status = try_innertube_resolve(impl, track, out, err);
+        if (status == LM_OK) {
+            cache_store(impl, track->video_id, out);
+            return LM_OK;
+        }
+    } else {
+        status = LM_ERR_HTTP;
+        err[0] = '\0';
     }
     (void)snprintf(innertube_err, sizeof(innertube_err), "%s", err);
 
@@ -802,7 +816,69 @@ static lm_status resolver_resolve(void *impl_ptr, const lm_track *track,
     }
 
     (void)pthread_mutex_lock(&impl->lock);
-    status = resolve_locked(impl, track, out, err);
+    status = resolve_locked(impl, track, out, err, 0);
+    (void)pthread_mutex_unlock(&impl->lock);
+    return status;
+}
+
+/* Drop the cached URL and resolve fresh. The caller does not hold the lock. */
+static lm_status resolver_refresh(void *impl_ptr, const lm_track *track,
+                                  lm_stream *out, char err[LM_ERR_BUF])
+{
+    resolver_impl *impl = impl_ptr;
+    lm_status status;
+
+    if (impl == NULL || track == NULL || out == NULL) {
+        lm_err_set(err, "refresh: track or out is missing");
+        return LM_ERR_INVALID_ARG;
+    }
+    (void)pthread_mutex_lock(&impl->lock);
+    if (track->video_id != NULL) {
+        cache_drop(impl, track->video_id);
+    }
+    /* Do not let the failure memo block the retry. */
+    {
+        int i;
+        for (i = 0; i < 64; i++) {
+            if (track->video_id != NULL &&
+                strcmp(impl->fail_memo[i].video_id, track->video_id) == 0) {
+                impl->fail_memo[i].at = 0;
+            }
+        }
+    }
+    status = resolve_locked(impl, track, out, err, 0);
+    (void)pthread_mutex_unlock(&impl->lock);
+    return status;
+}
+
+/* Drop the cached URL and resolve with yt-dlp only. The caller does not
+ * hold the lock. */
+static lm_status resolver_refresh_fallback(void *impl_ptr,
+                                           const lm_track *track,
+                                           lm_stream *out,
+                                           char err[LM_ERR_BUF])
+{
+    resolver_impl *impl = impl_ptr;
+    lm_status status;
+
+    if (impl == NULL || track == NULL || out == NULL) {
+        lm_err_set(err, "refresh: track or out is missing");
+        return LM_ERR_INVALID_ARG;
+    }
+    (void)pthread_mutex_lock(&impl->lock);
+    if (track->video_id != NULL) {
+        cache_drop(impl, track->video_id);
+    }
+    {
+        int i;
+        for (i = 0; i < 64; i++) {
+            if (track->video_id != NULL &&
+                strcmp(impl->fail_memo[i].video_id, track->video_id) == 0) {
+                impl->fail_memo[i].at = 0;
+            }
+        }
+    }
+    status = resolve_locked(impl, track, out, err, 1);
     (void)pthread_mutex_unlock(&impl->lock);
     return status;
 }
@@ -997,14 +1073,31 @@ lm_status lm_stream_resolver_refresh(lm_stream_resolver *resolver,
         lm_err_set(err, "refresh: resolver is not initialised");
         return LM_ERR_INVALID_ARG;
     }
-    /* Clear cached URL to force re-resolution */
-    resolver_impl *impl = resolver->impl;
-    if (track != NULL && track->video_id != NULL) {
-        (void)pthread_mutex_lock(&impl->lock);
-        cache_drop(impl, track->video_id);
-        (void)pthread_mutex_unlock(&impl->lock);
+    if (resolver->ops->refresh != NULL) {
+        return resolver->ops->refresh(resolver->impl, track, out, err);
     }
-    return resolver->ops->resolve(impl, track, out, err);
+    return lm_stream_resolver_resolve(resolver, track, out, err);
+}
+
+/* Refresh the URL with yt-dlp only (see lm_stream_resolver_refresh). */
+lm_status lm_stream_resolver_refresh_fallback(lm_stream_resolver *resolver,
+                                              const lm_track *track,
+                                              lm_stream *out,
+                                              char err[LM_ERR_BUF])
+{
+    if (resolver == NULL || resolver->ops == NULL ||
+        resolver->ops->resolve == NULL) {
+        lm_err_set(err, "refresh: resolver is not initialised");
+        return LM_ERR_INVALID_ARG;
+    }
+    if (resolver->ops->refresh_fallback != NULL) {
+        return resolver->ops->refresh_fallback(resolver->impl, track, out,
+                                               err);
+    }
+    if (resolver->ops->refresh != NULL) {
+        return resolver->ops->refresh(resolver->impl, track, out, err);
+    }
+    return lm_stream_resolver_resolve(resolver, track, out, err);
 }
 
 void lm_stream_resolver_close(lm_stream_resolver *resolver)

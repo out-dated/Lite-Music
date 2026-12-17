@@ -57,6 +57,22 @@ lm_status lm_player_replace_queue(lm_player *player, const lm_queue *tracks,
 lm_status lm_player_play_index(lm_player *player, size_t index,
                                char err[LM_ERR_BUF]);
 
+/* Async split of play_index: select a track and mark it LOADING without
+ * touching the network. The caller resolves the URL on a worker thread,
+ * then calls lm_player_begin_url once it is ready. If a newer begin_index
+ * moved to another track, begin_url does nothing and returns LM_ERR_STATE. */
+lm_status lm_player_begin_index(lm_player *player, size_t index,
+                                char err[LM_ERR_BUF]);
+lm_status lm_player_begin_url(lm_player *player, size_t index,
+                              const char *video_id, const lm_stream *stream,
+                              char err[LM_ERR_BUF]);
+/* Like begin_url, but chooses the start state. paused=1 loads without sound
+ * (for a restored song), paused=0 always plays. */
+lm_status lm_player_begin_url_paused(lm_player *player, size_t index,
+                                     const char *video_id,
+                                     const lm_stream *stream, int paused,
+                                     char err[LM_ERR_BUF]);
+
 /* Start or resume. Starts track 0 when nothing is loaded yet. */
 lm_status lm_player_play(lm_player *player, char err[LM_ERR_BUF]);
 lm_status lm_player_pause(lm_player *player, char err[LM_ERR_BUF]);

@@ -83,7 +83,14 @@ impl MotionState {
     }
 
     /// Advance all active animations by frame delta and request repaint if any remain in flight.
-    pub fn step(&mut self, ctx: &egui::Context, reduce_motion: bool, is_playing: bool) {
+    /// `low_power` slows the equalizer clock to save CPU on slow machines.
+    pub fn step(
+        &mut self,
+        ctx: &egui::Context,
+        reduce_motion: bool,
+        is_playing: bool,
+        low_power: bool,
+    ) {
         let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
         let mut animating = false;
 
@@ -135,10 +142,12 @@ impl MotionState {
         }
 
         if animating {
-            // The equalizer bars need no more than 30 frames per second, and
-            // every frame costs a full blur pass.
+            // The equalizer bars are a tiny detail. 15 frames per second are
+            // smooth enough, and 8 on slow machines. Each extra frame costs a
+            // full window redraw.
             if eq_only {
-                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                let ms = if low_power { 180 } else { 100 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(ms));
             } else {
                 ctx.request_repaint();
             }

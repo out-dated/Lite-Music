@@ -11,3 +11,6 @@ rewrite-rs-skills
 .agents/
 .local/
 skills-lock.json
+build-uni/
+dist/
+third_party/mpv/Frameworks/

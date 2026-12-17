@@ -1,0 +1,63 @@
+name: Build universal macOS apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "gui/**"
+      - "scripts/**"
+      - "packaging/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/build-universal.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  universal:
+    # Intel runner. It can build both x86_64 and arm64 slices.
+    runs-on: macos-13
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add Rust targets
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+
+      - name: Build C server, C GUI and Rust GUI (universal)
+        env:
+          CMAKE: cmake
+          JOBS: 4
+        run: sh scripts/build-universal.sh
+
+      - name: Verify architectures and minimum macOS
+        run: |
+          set -e
+          for f in \
+            build/litemusic-gui \
+            build/litemusic-server \
+            build/litemusic-cli \
+            build/litemusic-c; do
+            echo "== $f"
+            lipo -info "$f"
+            vtool -show-build "$f" | grep -E "architecture|minos|version" | head -8
+          done
+
+      - name: Zip app bundles
+        run: |
+          set -e
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent LiteMusic.app LiteMusic-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent LiteMusic-C.app LiteMusic-C-universal.zip
+
+      - name: Upload universal apps
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiteMusic-universal-macOS
+          path: |
+            dist/LiteMusic-universal.zip
+            dist/LiteMusic-C-universal.zip
+          if-no-files-found: error

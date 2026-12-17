@@ -13,7 +13,10 @@ use crate::glass::{paint_icon, IconKind};
 use crate::model::{audio_cache_dir, thumb_cache_dir, EnrichedMeta, LocalCacheInfo, Track};
 use crate::theme::{with_alpha, ThemeTokens};
 
-const MAX_CACHED_TEXTURES: usize = 160;
+const MAX_CACHED_TEXTURES: usize = 96;
+/// Artwork larger than this is scaled down on decode. 360 px covers the
+/// hero cover at this window size and keeps GPU memory small.
+const MAX_ART_SIDE: u32 = 384;
 
 pub struct ArtworkEntry {
     pub texture: egui::TextureHandle,
@@ -374,6 +377,11 @@ async fn curl_bytes(url: &str) -> Option<Vec<u8>> {
 
 fn decode_and_extract(video_id: String, bytes: &[u8]) -> Option<DecodedArtwork> {
     let dyn_img = image::load_from_memory(bytes).ok()?;
+    let dyn_img = if dyn_img.width() > MAX_ART_SIDE || dyn_img.height() > MAX_ART_SIDE {
+        dyn_img.thumbnail(MAX_ART_SIDE, MAX_ART_SIDE)
+    } else {
+        dyn_img
+    };
     let rgba_img = dyn_img.to_rgba8();
     let width = rgba_img.width() as usize;
     let height = rgba_img.height() as usize;
