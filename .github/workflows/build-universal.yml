@@ -3,7 +3,7 @@ name: Build universal macOS apps
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, universal-build]
     paths:
       - "src/**"
       - "include/**"
