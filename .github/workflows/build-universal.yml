@@ -18,8 +18,8 @@ permissions:
 
 jobs:
   universal:
-    # Intel runner. It can build both x86_64 and arm64 slices.
-    runs-on: macos-13
+    # Current arm64 runner. Clang and Cargo cross-build the x86_64 slice too.
+    runs-on: macos-15
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
