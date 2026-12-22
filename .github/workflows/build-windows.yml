@@ -112,6 +112,45 @@ jobs:
           if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
           Get-Item "dist\win-home.png" | Format-Table Name, Length
 
+      - name: Probe Mesa swap with a bare GLFW window
+        shell: msys2 {0}
+        continue-on-error: true
+        run: |
+          set -e
+          cat > dist/gltest.c <<'EOF'
+          #define GLFW_INCLUDE_NONE
+          #include <GLFW/glfw3.h>
+          #include <stdio.h>
+          int main(void) {
+              GLFWwindow *w;
+              int i;
+              if (!glfwInit()) { printf("glfwInit failed\n"); return 1; }
+              glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+              glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+              glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+              w = glfwCreateWindow(640, 480, "probe", NULL, NULL);
+              if (w == NULL) { printf("window failed\n"); return 2; }
+              glfwMakeContextCurrent(w);
+              glClearColor(0.2f, 0.3f, 0.4f, 1.0f);
+              for (i = 0; i < 5; i++) {
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  glfwSwapBuffers(w);
+                  glfwPollEvents();
+                  printf("swap %d\n", i);
+                  fflush(stdout);
+              }
+              glfwDestroyWindow(w);
+              glfwTerminate();
+              printf("probe ok\n");
+              return 0;
+          }
+          EOF
+          gcc -I build-win/_deps/glfw-src/include dist/gltest.c \
+              build-win/_deps/glfw-build/src/libglfw3.a \
+              -lopengl32 -lgdi32 -lshell32 -static -o dist/smoke/gltest.exe
+          cd dist/smoke
+          ./gltest.exe; echo "probe exit=$?"
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
