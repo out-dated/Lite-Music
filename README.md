@@ -10,7 +10,7 @@ view, no telemetry.
 - **YouTube Music via InnerTube** — search, browse, radio queues, no API key needed
 - **Home feed** — now playing card, Recommended For You, Recently Played and mood chips
 - **Library** — Liked Songs, Recently Played, Playlists and a local folder in the same queue
-- **Downloads to MP3** — uses ffmpeg when it is installed, keeps the original file when it is not
+- **Download from the player** — the download button in Now Playing saves the current song to `~/Music/Lite Music` (MP3 when ffmpeg is installed)
 - **High-quality playback** — libmpv with DSP: bass/treble, gain, loudness norm, speed, pitch
 - **Command palette** — Cmd+K on macOS, Ctrl+K on Windows: play, skip, shuffle, themes, sleep timer
 - **Media keys** — F7 previous, F8 play/pause, F9 next

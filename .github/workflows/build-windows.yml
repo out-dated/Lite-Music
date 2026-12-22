@@ -81,12 +81,20 @@ jobs:
           Compress-Archive -Path "dist\LiteMusic-C-win64" -DestinationPath "dist\LiteMusic-$tag-Windows-Portable.zip" -Force
           Get-ChildItem dist\*Windows* | Format-Table Name, Length
 
+      - name: Publish release assets
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*Windows*.exe
+            dist/*Windows*.zip
+          fail_on_unmatched_files: true
+
+      # GitHub runners have no GPU with OpenGL 3.2. Mesa's software renderer
+      # (softpipe driver) is copied next to the exe for this test only.
       - name: Smoke test the GUI (screenshot mode, Mesa software OpenGL)
         shell: pwsh
-        continue-on-error: true
         run: |
-          # GitHub runners have no GPU OpenGL 3.2 driver. Mesa llvmpipe is
-          # copied next to the exe for this test only.
           $mesaUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z"
           curl.exe -fsSL -o dist\mesa.7z $mesaUrl
           7z x -y -odist\mesa dist\mesa.7z > $null
@@ -96,86 +104,24 @@ jobs:
           Copy-Item "dist\mesa\x64\opengl32.dll" "$test\opengl32.dll"
           if (Test-Path "dist\mesa\x64\libgallium_wgl.dll") { Copy-Item "dist\mesa\x64\libgallium_wgl.dll" "$test\" }
           if (Test-Path "dist\mesa\x64\libglapi.dll") { Copy-Item "dist\mesa\x64\libglapi.dll" "$test\" }
+          $env:GALLIUM_DRIVER = "softpipe"
           $env:LM_DEMO = "1"
           $env:LM_PAGE = "home"
           $env:LM_SHOT = "$pwd\dist\win-home.png"
           $env:LM_SHOT_DELAY = "2"
-          $env:LM_SHOT_FRAME = "12"
+          $env:LM_SHOT_FRAME = "6"
           $env:LM_TRACE = "$pwd\dist\win-trace.log"
           $env:APPDATA = "$pwd\dist\winhome\AppData\Roaming"
           $env:LOCALAPPDATA = "$pwd\dist\winhome\AppData\Local"
           New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
           $p = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run.log"
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "app did not exit in 60 s" }
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "app did not exit in 240 s" }
           Write-Output "exit code: $($p.ExitCode)"
           Get-Content "dist\win-run.log"
           if (Test-Path "dist\win-trace.log") { Write-Output "--- trace:"; Get-Content "dist\win-trace.log" }
-          Write-Output "--- events:"
-          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 2 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
-          if (-not (Test-Path "dist\win-home.png")) {
-            $modes = @(
-              @{ name = "lp1"; vars = @{ LP_NUM_THREADS = "0" } },
-              @{ name = "softpipe"; vars = @{ GALLIUM_DRIVER = "softpipe" } }
-            )
-            foreach ($m in $modes) {
-              Remove-Item Env:LP_NUM_THREADS -ErrorAction SilentlyContinue
-              Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
-              foreach ($k in $m.vars.Keys) { Set-Item -Path "Env:$k" -Value $m.vars[$k] }
-              $shot = "$pwd\dist\win-$($m.name).png"
-              $trace = "$pwd\dist\win-trace-$($m.name).log"
-              $env:LM_PAGE = "home"
-              $env:LM_SHOT = $shot
-              $env:LM_TRACE = $trace
-              $env:LM_SHOT_FRAME = "6"
-              $p2 = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run-$($m.name).log"
-              if (-not $p2.WaitForExit(180000)) { $p2.Kill(); Write-Output "$($m.name) run: timeout" } else { Write-Output "$($m.name) run exit: $($p2.ExitCode)" }
-              if (Test-Path $trace) { Get-Content $trace | Select-Object -Last 4 }
-              if (Test-Path $shot) { Write-Output "mode $($m.name) wrote the screenshot"; Copy-Item $shot "dist\win-home.png"; break }
-            }
-          }
+          if ($p.ExitCode -ne 0) { throw "app exited with $($p.ExitCode)" }
           if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
           Get-Item "dist\win-home.png" | Format-Table Name, Length
-
-      - name: Probe Mesa swap with a bare GLFW window
-        shell: msys2 {0}
-        continue-on-error: true
-        run: |
-          set -e
-          cat > dist/gltest.c <<'EOF'
-          #define GLFW_INCLUDE_NONE
-          #include <GLFW/glfw3.h>
-          #include <windows.h>
-          #include <GL/gl.h>
-          #include <stdio.h>
-          int main(void) {
-              GLFWwindow *w;
-              int i;
-              if (!glfwInit()) { printf("glfwInit failed\n"); return 1; }
-              glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-              glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-              glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-              w = glfwCreateWindow(640, 480, "probe", NULL, NULL);
-              if (w == NULL) { printf("window failed\n"); return 2; }
-              glfwMakeContextCurrent(w);
-              glClearColor(0.2f, 0.3f, 0.4f, 1.0f);
-              for (i = 0; i < 5; i++) {
-                  glClear(GL_COLOR_BUFFER_BIT);
-                  glfwSwapBuffers(w);
-                  glfwPollEvents();
-                  printf("swap %d\n", i);
-                  fflush(stdout);
-              }
-              glfwDestroyWindow(w);
-              glfwTerminate();
-              printf("probe ok\n");
-              return 0;
-          }
-          EOF
-          gcc -I build-win/_deps/glfw-src/include dist/gltest.c \
-              build-win/_deps/glfw-build/src/libglfw3.a \
-              -lopengl32 -lgdi32 -lshell32 -static -o dist/smoke/gltest.exe
-          cd dist/smoke
-          ./gltest.exe; echo "probe exit=$?"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -184,17 +130,7 @@ jobs:
           path: |
             dist/*Windows*.exe
             dist/*Windows*.zip
-            dist/win-*.png
-            dist/win-run*.log
-            dist/win-trace*.log
-          if-no-files-found: warn
-
-      - name: Publish release assets
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*Windows*.exe
-            dist/*Windows*.zip
             dist/win-home.png
-          fail_on_unmatched_files: false
+            dist/win-run.log
+            dist/win-trace.log
+          if-no-files-found: warn

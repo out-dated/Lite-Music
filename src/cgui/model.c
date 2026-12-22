@@ -933,14 +933,9 @@ void model_feed_pump(Model *m, Ipc *ipc)
 
 void model_refresh_feed(Model *m)
 {
-    /* Keep the songs already on screen. Drop the pending request and the
-     * seed round so the pump asks for fresh suggestions right away. */
-    m->feed_queue_count = 0;
-    m->feed_seen_count = 0;
-    m->feed_pending[0] = '\0';
-    m->feed_loading = false;
-    m->feed_pending_personal = false;
-    m->feed_backoff = m->now;
+    /* Clear the list and start a new seed round, so the feed is built again
+     * from the current taste and the button visibly changes it. */
+    model_reset_feed(m);
 }
 
 void model_reset_feed(Model *m)
@@ -1116,9 +1111,19 @@ void model_apply(Model *m, const char *line)
     } else if (strcmp(event, "status") == 0) {
         copy_json_str(m->status_msg, sizeof(m->status_msg), root, "message");
         m->status_time = m->now;
+        if (strstr(m->status_msg, "Download") != NULL ||
+            strstr(m->status_msg, "download") != NULL) {
+            lm_copy(m->notice, sizeof(m->notice), m->status_msg);
+            m->notice_new = true;
+        }
     } else if (strcmp(event, "error") == 0) {
         copy_json_str(m->error, sizeof(m->error), root, "message");
         m->status_time = m->now;
+        if (strstr(m->error, "yt-dlp") != NULL ||
+            strstr(m->error, "download") != NULL) {
+            lm_copy(m->notice, sizeof(m->notice), m->error);
+            m->notice_new = true;
+        }
     }
     yyjson_doc_free(doc);
 }
@@ -1299,6 +1304,14 @@ void model_volume(Model *m, Ipc *ipc, int volume)
 void model_dsp(Model *m, Ipc *ipc)
 {
     ipc_dsp(ipc, &m->dsp);
+}
+
+void model_download(Model *m, Ipc *ipc, const Track *track)
+{
+    if (track == NULL || track->video_id[0] == '\0') {
+        return;
+    }
+    ipc_download(ipc, track);
 }
 
 void model_lyrics(Model *m, Ipc *ipc, const Track *track)

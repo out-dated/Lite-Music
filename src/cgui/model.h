@@ -80,6 +80,9 @@ typedef struct Model {
     char status_msg[256];
     char error[256];
     double status_time;
+    /* One-shot message shown as a toast (download started or finished). */
+    char notice[256];
+    bool notice_new;
     double snapshot_time;
     double now;
 
@@ -124,6 +127,7 @@ void model_seek(Model *m, Ipc *ipc, int64_t ms);
 void model_volume(Model *m, Ipc *ipc, int volume);
 void model_dsp(Model *m, Ipc *ipc);
 void model_lyrics(Model *m, Ipc *ipc, const Track *track);
+void model_download(Model *m, Ipc *ipc, const Track *track);
 void model_feed_pump(Model *m, Ipc *ipc);
 /* Keep the songs already in the feed and fetch fresh suggestions. */
 void model_refresh_feed(Model *m);

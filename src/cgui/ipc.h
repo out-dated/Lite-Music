@@ -43,6 +43,7 @@ bool ipc_dsp(Ipc *ipc, const Dsp *dsp);
 bool ipc_discord(Ipc *ipc, bool enabled, const char *client_id);
 bool ipc_state(Ipc *ipc);
 bool ipc_lyrics(Ipc *ipc, const Track *track);
+bool ipc_download(Ipc *ipc, const Track *track);
 bool ipc_suggest(Ipc *ipc, const char *query);
 
 #endif

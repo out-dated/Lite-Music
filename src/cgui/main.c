@@ -652,6 +652,9 @@ int main(void)
     const char *scroll_env = getenv("LM_SCROLL_Y");
     float debug_scroll = scroll_env != NULL ? (float)atof(scroll_env) : 0.0f;
     bool debug_scroll_done = false;
+    const char *refresh_env = getenv("LM_REFRESH_AT");
+    float debug_refresh = refresh_env != NULL ? (float)atof(refresh_env) : 0.0f;
+    bool debug_refresh_done = false;
     char media_track[LM_VIDEO_ID] = "";
     int media_status = -1;
     double next_media = 0.0;
@@ -979,6 +982,10 @@ int main(void)
 
         if (a.ipc.running) {
             model_lines = model_drain(&a.model, &a.ipc);
+            if (a.model.notice_new) {
+                a.model.notice_new = false;
+                app_toast(&a, a.model.notice);
+            }
             /* The feed fills in the background on the Home page, also
              * while the window is idle and no frame is drawn. */
             if (a.page == PAGE_HOME && a.model.feed_count < LM_FEED_MAX &&
@@ -1192,6 +1199,14 @@ int main(void)
 
         /* Dev helper for screenshots: jump the page list to a fixed offset
          * as soon as it has enough content for that offset. */
+        /* Dev helper: do what the Refresh feed button does at a fixed time. */
+        if (debug_refresh > 0.0f && !debug_refresh_done &&
+            a.time >= debug_refresh) {
+            model_refresh_feed(&a.model);
+            app_toast(&a, "Refreshing feed");
+            debug_refresh_done = true;
+        }
+
         if (debug_scroll > 0.0f && !debug_scroll_done &&
             a.scroll[a.page].content_h >= debug_scroll + 300.0f) {
             a.scroll[a.page].y = debug_scroll;

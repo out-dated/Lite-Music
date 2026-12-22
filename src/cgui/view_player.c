@@ -210,6 +210,16 @@ void view_player(App *a)
                                 false)) {
             app_add_to_playlist_prompt(a, &m->current);
         }
+        if (ui_icon_button_rect(&a->ctx, 7022,
+                                rect(tx + 354.0f, cy - 20.0f, 40.0f, 40.0f),
+                                ICO_DOWNLOAD, 19.0f, TH.text_mute, TH.text,
+                                false)) {
+            if (a->ipc.running) {
+                model_download(m, &a->ipc, &m->current);
+            } else {
+                app_toast(a, "Server is offline. Start the app online to download.");
+            }
+        }
     }
 
     {

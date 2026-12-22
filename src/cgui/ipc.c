@@ -720,6 +720,20 @@ bool ipc_discord(Ipc *ipc, bool enabled, const char *client_id)
 
 bool ipc_state(Ipc *ipc) { return ipc_send(ipc, "{\"cmd\":\"state\"}"); }
 
+bool ipc_download(Ipc *ipc, const Track *t)
+{
+    char video[128];
+    char cmd[512];
+
+    if (t == NULL || t->video_id[0] == '\0') {
+        return false;
+    }
+    escape(t->video_id, video, sizeof(video));
+    snprintf(cmd, sizeof(cmd), "{\"cmd\":\"download\",\"video_id\":\"%s\"}",
+             video);
+    return ipc_send(ipc, cmd);
+}
+
 bool ipc_lyrics(Ipc *ipc, const Track *t)
 {
     char video[128], title[1024], artists[1024], album[1024];
