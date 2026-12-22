@@ -1124,8 +1124,14 @@ int main(void)
         global_keys(&a);
         font_begin_frame(a.font);
 
+        if (frame < 2) {
+            trace("draw %d: begin", frame);
+        }
         gfx_begin(a.g, w, h, scale);
         gfx_clear(a.g, TH.bg_bottom);
+        if (frame < 2) {
+            trace("draw %d: gfx begin ok", frame);
+        }
         if (a.bg.dirty && a.time >= next_bg_save) {
             background_save(&a.bg);
             next_bg_save = a.time + 0.5;
@@ -1159,11 +1165,23 @@ int main(void)
                          a.time);
             gfx_backdrop_draw(a.g);
         }
+        if (frame < 2) {
+            trace("draw %d: backdrop ok", frame);
+        }
 
         view_shell(&a);
+        if (frame < 2) {
+            trace("draw %d: view_shell ok", frame);
+        }
 
         gfx_end(a.g);
+        if (frame < 2) {
+            trace("draw %d: gfx end ok", frame);
+        }
         ui_end(&a.ui);
+        if (frame < 2) {
+            trace("draw %d: ui end ok", frame);
+        }
         a.animating = a.ui.animating;
         frame++;
         if (a.model.status == LM_ST_PLAYING ||
@@ -1227,6 +1245,9 @@ int main(void)
             }
         }
         glfwSwapBuffers(a.win);
+        if (frame < 3) {
+            trace("draw %d: swapped", frame);
+        }
     }
 
     if (!demo && a.model.ready) {
