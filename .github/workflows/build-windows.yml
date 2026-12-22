@@ -112,12 +112,24 @@ jobs:
           Write-Output "--- events:"
           Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 2 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
           if (-not (Test-Path "dist\win-home.png")) {
-            $env:LM_PAGE = "settings"
-            $env:LM_SHOT = "$pwd\dist\win-settings.png"
-            $env:LM_TRACE = "$pwd\dist\win-trace2.log"
-            $p2 = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run2.log"
-            if (-not $p2.WaitForExit(60000)) { $p2.Kill(); Write-Output "settings run: timeout" } else { Write-Output "settings run exit: $($p2.ExitCode)" }
-            if (Test-Path "dist\win-trace2.log") { Get-Content "dist\win-trace2.log" }
+            $modes = @(
+              @{ name = "lp1"; vars = @{ LP_NUM_THREADS = "0" } },
+              @{ name = "softpipe"; vars = @{ GALLIUM_DRIVER = "softpipe" } }
+            )
+            foreach ($m in $modes) {
+              Remove-Item Env:LP_NUM_THREADS -ErrorAction SilentlyContinue
+              Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
+              foreach ($k in $m.vars.Keys) { Set-Item -Path "Env:$k" -Value $m.vars[$k] }
+              $shot = "$pwd\dist\win-$($m.name).png"
+              $trace = "$pwd\dist\win-trace-$($m.name).log"
+              $env:LM_PAGE = "home"
+              $env:LM_SHOT = $shot
+              $env:LM_TRACE = $trace
+              $p2 = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run-$($m.name).log"
+              if (-not $p2.WaitForExit(60000)) { $p2.Kill(); Write-Output "$($m.name) run: timeout" } else { Write-Output "$($m.name) run exit: $($p2.ExitCode)" }
+              if (Test-Path $trace) { Get-Content $trace | Select-Object -Last 4 }
+              if (Test-Path $shot) { Write-Output "mode $($m.name) wrote the screenshot"; Copy-Item $shot "dist\win-home.png"; break }
+            }
           }
           if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
           Get-Item "dist\win-home.png" | Format-Table Name, Length
@@ -170,9 +182,9 @@ jobs:
           path: |
             dist/*Windows*.exe
             dist/*Windows*.zip
-            dist/win-home.png
-            dist/win-run.log
-            dist/win-trace.log
+            dist/win-*.png
+            dist/win-run*.log
+            dist/win-trace*.log
           if-no-files-found: warn
 
       - name: Publish release assets
