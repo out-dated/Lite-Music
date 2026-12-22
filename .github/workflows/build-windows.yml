@@ -105,6 +105,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
           $p = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run.log"
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "app did not exit in 60 s" }
+          Write-Output "exit code: $($p.ExitCode)"
           Get-Content "dist\win-run.log"
           if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
           Get-Item "dist\win-home.png" | Format-Table Name, Length
@@ -118,7 +119,7 @@ jobs:
             dist/*Windows*.zip
             dist/win-home.png
             dist/win-run.log
-          if-no-files-found: warning
+          if-no-files-found: warn
 
       - name: Publish release assets
         if: github.ref_type == 'tag'
