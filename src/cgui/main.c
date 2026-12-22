@@ -630,7 +630,8 @@ int main(void)
     static App a;
     char err[512] = "";
     const char *shot = getenv("LM_SHOT");
-    int shot_frame = 90;
+    const char *shot_frame_env = getenv("LM_SHOT_FRAME");
+    int shot_frame = shot_frame_env != NULL ? atoi(shot_frame_env) : 90;
     double start;
     double last;
     double next_state = 0.0;

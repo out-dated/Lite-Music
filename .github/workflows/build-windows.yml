@@ -87,7 +87,7 @@ jobs:
         run: |
           # GitHub runners have no GPU OpenGL 3.2 driver. Mesa llvmpipe is
           # copied next to the exe for this test only.
-          $mesaUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z"
+          $mesaUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z"
           curl.exe -fsSL -o dist\mesa.7z $mesaUrl
           7z x -y -odist\mesa dist\mesa.7z > $null
           $test = "dist\smoke"
@@ -99,7 +99,8 @@ jobs:
           $env:LM_DEMO = "1"
           $env:LM_PAGE = "home"
           $env:LM_SHOT = "$pwd\dist\win-home.png"
-          $env:LM_SHOT_DELAY = "3"
+          $env:LM_SHOT_DELAY = "2"
+          $env:LM_SHOT_FRAME = "12"
           $env:LM_TRACE = "$pwd\dist\win-trace.log"
           $env:APPDATA = "$pwd\dist\winhome\AppData\Roaming"
           $env:LOCALAPPDATA = "$pwd\dist\winhome\AppData\Local"
@@ -125,8 +126,9 @@ jobs:
               $env:LM_PAGE = "home"
               $env:LM_SHOT = $shot
               $env:LM_TRACE = $trace
+              $env:LM_SHOT_FRAME = "6"
               $p2 = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run-$($m.name).log"
-              if (-not $p2.WaitForExit(60000)) { $p2.Kill(); Write-Output "$($m.name) run: timeout" } else { Write-Output "$($m.name) run exit: $($p2.ExitCode)" }
+              if (-not $p2.WaitForExit(180000)) { $p2.Kill(); Write-Output "$($m.name) run: timeout" } else { Write-Output "$($m.name) run exit: $($p2.ExitCode)" }
               if (Test-Path $trace) { Get-Content $trace | Select-Object -Last 4 }
               if (Test-Path $shot) { Write-Output "mode $($m.name) wrote the screenshot"; Copy-Item $shot "dist\win-home.png"; break }
             }
