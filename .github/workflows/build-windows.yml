@@ -120,6 +120,8 @@ jobs:
           cat > dist/gltest.c <<'EOF'
           #define GLFW_INCLUDE_NONE
           #include <GLFW/glfw3.h>
+          #include <windows.h>
+          #include <GL/gl.h>
           #include <stdio.h>
           int main(void) {
               GLFWwindow *w;
