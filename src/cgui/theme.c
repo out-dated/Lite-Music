@@ -1,5 +1,7 @@
 #include "theme.h"
 
+#include "litemusic/os_paths.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,14 +10,14 @@
 
 Theme TH;
 
-#define THEME_MAX 8
+#define THEME_MAX 9
 static Theme from_palette;
 static Theme to_palette;
 static float blend = 1.0f;
 static int current_preset = 0;
 static const char *theme_names[THEME_MAX] = {
-    "Obsidian", "White Frost", "Glacier", "Paper",
-    "Ember",    "Forest",      "Graphite", "Noir"};
+    "Crystal", "White Frost", "Glacier", "Paper",   "Ember",
+    "Forest",  "Graphite",    "Noir",    "Glass"};
 
 static Theme palette(int idx)
 {
@@ -23,29 +25,29 @@ static Theme palette(int idx)
     memset(&t, 0, sizeof(t));
     t.name = theme_names[idx % THEME_MAX];
     switch (idx % THEME_MAX) {
-    case 0: /* Obsidian: white-tinted cobalt glass */
+    case 0: /* Crystal: charcoal glass with muted lavender */
         t.dark = true;
-        t.bg_top = col_hex(0x121826, 1.0f);
-        t.bg_bottom = col_hex(0x0A0E18, 1.0f);
-        t.bg_ambient = col_hex(0x2A3F66, 1.0f);
-        t.panel = col_hex(0x1D2639, 0.78f);
-        t.panel_hi = col_hex(0x2A3650, 0.90f);
-        t.panel_solid = col_hex(0x151C2B, 1.0f);
-        t.stroke = col_hex(0xFFFFFF, 0.10f);
-        t.stroke_hi = col_hex(0xFFFFFF, 0.18f);
-        t.text = col_hex(0xF4F7FF, 1.0f);
-        t.text_dim = col_hex(0xC2CCE0, 1.0f);
-        t.text_mute = col_hex(0x9AA7C0, 1.0f);
-        t.text_faint = col_hex(0x74819B, 1.0f);
-        t.accent = col_hex(0x86AEFF, 1.0f);
-        t.accent_dim = col_hex(0x4A66A8, 1.0f);
-        t.accent_soft = col_hex(0x86AEFF, 0.16f);
-        t.accent_border = col_hex(0x86AEFF, 0.42f);
-        t.ink = col_hex(0x0B1222, 1.0f);
-        t.danger = col_hex(0xF27286, 1.0f);
+        t.bg_top = col_hex(0x111319, 1.0f);
+        t.bg_bottom = col_hex(0x0B0D11, 1.0f);
+        t.bg_ambient = col_hex(0x252A3A, 1.0f);
+        t.panel = col_hex(0x171A20, 0.70f);
+        t.panel_hi = col_hex(0x222631, 0.86f);
+        t.panel_solid = col_hex(0x14161B, 1.0f);
+        t.stroke = col_hex(0xFFFFFF, 0.075f);
+        t.stroke_hi = col_hex(0xFFFFFF, 0.14f);
+        t.text = col_hex(0xF5F5F7, 1.0f);
+        t.text_dim = col_hex(0xC6C9D1, 1.0f);
+        t.text_mute = col_hex(0xA5A9B2, 1.0f);
+        t.text_faint = col_hex(0x7B808C, 1.0f);
+        t.accent = col_hex(0xA8A0F7, 1.0f);
+        t.accent_dim = col_hex(0x6C68B2, 1.0f);
+        t.accent_soft = col_hex(0xA8A0F7, 0.16f);
+        t.accent_border = col_hex(0xA8A0F7, 0.44f);
+        t.ink = col_hex(0x0E0F14, 1.0f);
+        t.danger = col_hex(0xF07A8A, 1.0f);
         t.ok = col_hex(0x6BD6AA, 1.0f);
-        t.cover_tint = col_hex(0x7694D8, 1.0f);
-        t.shadow = col_hex(0x02040A, 0.42f);
+        t.cover_tint = col_hex(0x8C88C8, 1.0f);
+        t.shadow = col_hex(0x000000, 0.42f);
         break;
     case 1: /* White Frost: bright milk glass */
         t.dark = false;
@@ -191,6 +193,31 @@ static Theme palette(int idx)
         t.cover_tint = col_hex(0x8AAE72, 1.0f);
         t.shadow = col_hex(0x000000, 0.44f);
         break;
+    case 8: /* Glass: clear panels, the blurred wallpaper shows through */
+        t.dark = true;
+        t.glass = 1.0f;
+        t.bg_top = col_hex(0x121726, 1.0f);
+        t.bg_bottom = col_hex(0x080B14, 1.0f);
+        t.bg_ambient = col_hex(0x384A78, 1.0f);
+        t.panel = col_hex(0x1B2030, 0.42f);
+        t.panel_hi = col_hex(0x2A3147, 0.52f);
+        t.panel_solid = col_hex(0x121620, 0.50f);
+        t.stroke = col_hex(0xFFFFFF, 0.16f);
+        t.stroke_hi = col_hex(0xFFFFFF, 0.30f);
+        t.text = col_hex(0xF6F8FF, 1.0f);
+        t.text_dim = col_hex(0xD2D8EA, 1.0f);
+        t.text_mute = col_hex(0xBAC2D8, 1.0f);
+        t.text_faint = col_hex(0x9AA4BD, 1.0f);
+        t.accent = col_hex(0xA8C4FF, 1.0f);
+        t.accent_dim = col_hex(0x5A78B4, 1.0f);
+        t.accent_soft = col_hex(0xA8C4FF, 0.18f);
+        t.accent_border = col_hex(0xA8C4FF, 0.52f);
+        t.ink = col_hex(0x0B101C, 1.0f);
+        t.danger = col_hex(0xFF8A9A, 1.0f);
+        t.ok = col_hex(0x7BE8C0, 1.0f);
+        t.cover_tint = col_hex(0x8FB2E8, 1.0f);
+        t.shadow = col_hex(0x000000, 0.34f);
+        break;
     default: /* Noir */
         t.dark = true;
         t.bg_top = col_hex(0x0C0C10, 1.0f);
@@ -246,13 +273,23 @@ static Theme theme_mix(const Theme *a, const Theme *b, float t)
     r.ok = col_mix(a->ok, b->ok, t);
     r.cover_tint = col_mix(a->cover_tint, b->cover_tint, t);
     r.shadow = col_mix(a->shadow, b->shadow, t);
+    r.glass = a->glass + (b->glass - a->glass) * t;
     return r;
+}
+
+Col theme_fill(Col c, float alpha)
+{
+    float k = 1.0f - 0.52f * clampf(TH.glass, 0.0f, 1.0f);
+    return col_alpha(c, alpha * k);
 }
 
 static void theme_path(char *out, size_t size)
 {
-    const char *home = getenv("HOME");
-    snprintf(out, size, "%s/.config/litemusic/cgui-theme", home != NULL ? home : ".");
+    char dir[1024];
+
+    lm_os_config(dir, sizeof(dir));
+    lm_os_mkdirs(dir);
+    snprintf(out, size, "%s/cgui-theme", dir);
 }
 
 void theme_init(void)
@@ -290,6 +327,11 @@ void theme_step(float dt)
         t = 1.0f - powf(1.0f - blend, 3.0f);
         TH = theme_mix(&from_palette, &to_palette, t);
     }
+}
+
+bool theme_animating(void)
+{
+    return blend < 1.0f;
 }
 
 void theme_set(int preset)

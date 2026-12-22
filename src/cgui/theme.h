@@ -17,12 +17,17 @@ typedef struct Theme {
     Col ink, danger, ok;
     Col cover_tint;
     Col shadow;
+    float glass; /* 0 = normal panels, 1 = clear glass over the wallpaper */
 } Theme;
 
 extern Theme TH;
 
+/* Panel fill alpha for the current theme. The Glass theme lowers the alpha
+ * so the blurred wallpaper shows through every card and bar. */
+Col theme_fill(Col c, float alpha);
 void theme_init(void);
 void theme_step(float dt);
+bool theme_animating(void);
 void theme_set(int preset);
 void theme_next(void);
 int theme_count(void);

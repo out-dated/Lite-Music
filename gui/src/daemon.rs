@@ -72,6 +72,10 @@ pub enum DaemonCommand {
         speed: Option<f64>,
         pitch_semitones: Option<i32>,
     },
+    Discord {
+        enabled: bool,
+        client_id: String,
+    },
     State,
     Quit,
 }
@@ -113,6 +117,11 @@ pub enum DaemonEvent {
         normalize: i32,
         speed: f64,
         pitch_semitones: i32,
+    },
+    Discord {
+        enabled: bool,
+        connected: bool,
+        client_id: String,
     },
     Lyrics {
         video_id: String,

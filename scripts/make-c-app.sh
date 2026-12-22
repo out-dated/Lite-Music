@@ -34,6 +34,28 @@ cp -R "$ROOT/third_party/mpv/Frameworks/"*.framework "$APP/Contents/Frameworks/"
 # Copy icon
 cp "$ROOT/packaging/icon-c.icns" "$APP/Contents/Resources/icon-c.icns"
 
+# Copy bundled UI font (Inter, SIL Open Font License).
+if [ -d "$ROOT/packaging/fonts" ]; then
+    mkdir -p "$APP/Contents/Resources/fonts"
+    cp "$ROOT/packaging/fonts/"*.ttf "$APP/Contents/Resources/fonts/"
+    cp "$ROOT/packaging/fonts/Inter-LICENSE.txt" "$APP/Contents/Resources/fonts/"
+fi
+
+# Copy bundled default background images (light and dark).
+if [ -d "$ROOT/packaging/backgrounds" ]; then
+    mkdir -p "$APP/Contents/Resources/backgrounds"
+    cp "$ROOT/packaging/backgrounds/"*.jpg "$APP/Contents/Resources/backgrounds/"
+fi
+
+# Copy bundled example plugins. User plugins live in Application Support.
+mkdir -p "$APP/Contents/Resources/plugins"
+if [ -d "$BUILD/plugins" ]; then
+    for plugin in "$BUILD/plugins/"*.dylib; do
+        [ -f "$plugin" ] || continue
+        cp "$plugin" "$APP/Contents/Resources/plugins/"
+    done
+fi
+
 # Copy Info.plist
 cp "$ROOT/packaging/Info.plist-c" "$APP/Contents/Info.plist"
 

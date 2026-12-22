@@ -27,6 +27,7 @@ void ui_begin(Ui *ui, float dt)
 
     ui->clicked = false;
     ui->double_clicked = false;
+    ui->pressed_now = ui->down && !ui->down_prev;
     ui->released = ui->down_prev && !ui->down;
     if (ui->released) {
         if (ui->time - ui->click_time < 0.32) {
@@ -36,6 +37,7 @@ void ui_begin(Ui *ui, float dt)
     }
     ui->hot = 0;
     ui->tooltip = NULL;
+    ui->animating = false;
 }
 
 void ui_end(Ui *ui)
@@ -52,13 +54,18 @@ void ui_end(Ui *ui)
 
 bool ui_hot(Ui *ui, LRect r)
 {
+    if (ui->blocked) {
+        return false;
+    }
     return ui->mouse.x >= r.x && ui->mouse.x < r.x + r.w &&
            ui->mouse.y >= r.y && ui->mouse.y < r.y + r.h;
 }
 
 float ui_anim(Ui *ui, int id, bool on, float speed)
 {
-    int free_slot = -1;
+    static int free_slot = -1;
+    int weakest = -1;
+    float weakest_target = 2.0f;
     int i;
     float target = on ? 1.0f : 0.0f;
 
@@ -66,12 +73,30 @@ float ui_anim(Ui *ui, int id, bool on, float speed)
         if (ui->anim_used[i] && (int)ui->anim_id[i] == id) {
             float v = ui->anim_val[i];
             v += (target - v) * clampf(ui->dt * speed, 0.0f, 1.0f);
+            if (fabsf(target - v) < 0.002f) {
+                v = target;
+            } else {
+                ui->animating = true;
+            }
             ui->anim_val[i] = v;
             return v;
         }
         if (!ui->anim_used[i] && free_slot < 0) {
             free_slot = i;
         }
+        /* No free slot: reuse the slot closest to rest. Hover animations on
+         * newly visible cards then still work after a long scroll. */
+        if (ui->anim_used[i] &&
+            fabsf(ui->anim_val[i] - (ui->anim_val[i] > 0.5f ? 1.0f : 0.0f)) <
+                weakest_target) {
+            weakest_target =
+                fabsf(ui->anim_val[i] -
+                      (ui->anim_val[i] > 0.5f ? 1.0f : 0.0f));
+            weakest = i;
+        }
+    }
+    if (free_slot < 0) {
+        free_slot = weakest;
     }
     if (free_slot >= 0) {
         ui->anim_used[free_slot] = 1;
@@ -83,7 +108,12 @@ float ui_anim(Ui *ui, int id, bool on, float speed)
 
 bool ui_pressed(Ui *ui, int id, LRect r, bool enabled)
 {
-    bool inside = enabled && ui_hot(ui, r);
+    bool inside;
+
+    if (ui->blocked) {
+        return false;
+    }
+    inside = enabled && ui_hot(ui, r);
 
     if (inside && ui->down && !ui->down_prev) {
         ui->active = id;
@@ -122,7 +152,7 @@ static Col btn_fill(BtnStyle style, float hover)
     case BTN_DANGER:
         return col_mix(col_alpha(TH.danger, 0.18f), TH.danger, hover * 0.28f);
     case BTN_SOFT:
-        return col_mix(col_alpha(TH.panel_hi, 0.72f), TH.accent_soft,
+        return col_mix(theme_fill(TH.panel_hi, 0.72f), TH.accent_soft,
                        0.35f + hover * 0.55f);
     case BTN_GHOST:
     default:
@@ -140,7 +170,10 @@ bool ui_button(Ctx *c, int id, LRect r, const char *label, Ico icon,
     bool clicked = ui_pressed(ui, id, r, enabled);
     Col ink = style == BTN_PRIMARY || style == BTN_ACCENT ? TH.ink
                                                            : TH.text;
-    float tw = label != NULL ? ui_measure(c, 13.0f, label) : 0.0f;
+    float tw = label != NULL
+                   ? font_measure_weight(c->font, 13.0f, label,
+                                         style == BTN_PRIMARY ? 0.22f : 0.0f)
+                   : 0.0f;
     float gap = label != NULL && icon != ICO_NONE ? 7.0f : 0.0f;
     float group = tw + (icon != ICO_NONE ? 16.0f : 0.0f) + gap;
     float x = r.x + (r.w - group) * 0.5f;
@@ -175,7 +208,10 @@ bool ui_button(Ctx *c, int id, LRect r, const char *label, Ico icon,
         x += 16.0f + gap;
     }
     if (label != NULL) {
-        font_text_weight(c->g, c->font, rect(x, box.y, tw + 1.0f, box.h),
+        font_text_weight(c->g, c->font,
+                         rect(x, box.y,
+                              tw + (style == BTN_PRIMARY ? 4.0f : 1.0f),
+                              box.h),
                          13.0f, ink, 0, label,
                          style == BTN_PRIMARY ? 0.22f : 0.0f);
     }
@@ -273,32 +309,35 @@ bool ui_toggle(Ctx *c, int id, LRect r, bool *on)
 void ui_scroll_begin(Ctx *c, int id, LRect view, Scroll *s, float content_h)
 {
     Ui *ui = c->ui;
-    float max = maxf(content_h - view.h, 0.0f);
+    float known_h = content_h > 0.0f ? content_h : s->content_h;
+    float max = maxf(known_h - view.h, 0.0f);
 
     (void)id;
     if (ui_hot(ui, view) && ui->wheel != 0.0f) {
-        s->target -= ui->wheel * 56.0f;
+        /* One wheel notch moves about one row. Trackpads send many small
+         * values; a mouse wheel sends whole steps. Both share this path. */
+        s->target -= ui->wheel * 64.0f;
         ui->wheel = 0.0f;
         ui->in_scroll = true;
         s->show = 1.0f;
     }
+    /* Clamp to the height that is really on screen. A scroll past the end
+     * must never draw a blank frame before the end clamp runs. */
     s->target = clampf(s->target, 0.0f, max);
     if (s->dragging) {
         s->y = s->target;
     } else {
         float d = s->target - s->y;
-        if (fabsf(d) < 0.4f) {
+        if (fabsf(d) < 0.35f) {
             s->y = s->target;
         } else {
-            s->y += d * clampf(ui->dt * 22.0f, 0.0f, 1.0f);
+            /* Exponential approach: the same feel at 60 Hz and 120 Hz. */
+            float k = 1.0f - expf(-ui->dt * 30.0f);
+            s->y += d * clampf(k, 0.0f, 1.0f);
+            ui->animating = true;
         }
     }
-    if (s->y > max) {
-        s->y = max;
-    }
-    if (s->y < 0.0f) {
-        s->y = 0.0f;
-    }
+    s->y = clampf(s->y, 0.0f, max);
     gfx_push_clip(c->g, view);
 }
 
@@ -311,6 +350,8 @@ void ui_scroll_end(Ctx *c, LRect view, Scroll *s, float content_h)
     float ty;
     bool hot;
 
+    /* Remember the measured height for the next begin call. */
+    s->content_h = content_h;
     if (s->target > max) {
         s->target = max;
     }
@@ -330,20 +371,31 @@ void ui_scroll_end(Ctx *c, LRect view, Scroll *s, float content_h)
     if (hot && ui->down && !ui->down_prev) {
         s->dragging = true;
         ui->active = 0x51C401;
+        /* Keep the drag relative to the position it started from, so new
+         * songs that load during the drag do not move the view. */
+        s->drag_y = s->y;
+        s->drag_mouse = ui->mouse.y;
+        s->drag_max = max;
+        s->drag_span = maxf(view.h - th, 1.0f);
     }
     if (s->dragging) {
         float cy = clampf(ui->mouse.y, view.y + th * 0.5f,
                           view.y + view.h - th * 0.5f);
-        s->target = (cy - view.y - th * 0.5f) /
-                    maxf(view.h - th, 1.0f) * max;
+        s->target = s->drag_y + (cy - s->drag_mouse) * s->drag_max /
+                                      s->drag_span;
         s->target = clampf(s->target, 0.0f, max);
         s->y = s->target;
         if (!ui->down) {
             s->dragging = false;
         }
     }
-    s->show = approach(s->show, (hot || s->dragging) ? 1.0f : 0.0f, 10.0f,
-                       ui->dt);
+    {
+        float show_t = (hot || s->dragging) ? 1.0f : 0.0f;
+        s->show = approach(s->show, show_t, 10.0f, ui->dt);
+        if (fabsf(show_t - s->show) > 0.01f) {
+            ui->animating = true;
+        }
+    }
     if (s->show > 0.01f) {
         gfx_rect(c->g, rect(track.x, ty, 4.0f, th), 2.0f,
                  col_alpha(TH.text, 0.45f * s->show));

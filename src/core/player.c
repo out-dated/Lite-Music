@@ -509,11 +509,18 @@ lm_status lm_player_seek(lm_player *player, int64_t position_ms,
         return LM_ERR_INVALID_ARG;
     }
     pthread_mutex_lock(&player->lock);
-    lm_player_state_set_position(&player->state, position_ms);
-    status = lm_player_engine_seek(player->engine, player->state.position_ms,
-                                   err);
-    if (status != LM_OK) {
-        player_set_error_locked(player, err);
+    {
+        int64_t previous = player->state.position_ms;
+        lm_player_state_set_position(&player->state, position_ms);
+        status = lm_player_engine_seek(player->engine,
+                                       player->state.position_ms, err);
+        /* Seek can fail while the stream is still opening (a restored song
+         * starts paused right after loadfile). Keep the status and the old
+         * position so the caller can retry; a failed seek must never turn a
+         * loaded song into a playback error. */
+        if (status != LM_OK) {
+            lm_player_state_set_position(&player->state, previous);
+        }
     }
     pthread_mutex_unlock(&player->lock);
     return status;
@@ -565,9 +572,9 @@ lm_status lm_player_apply_dsp(lm_player *player, const lm_dsp_settings *dsp,
         status = lm_player_engine_set_property(player->engine, "speed", speed,
                                                err);
     }
-    if (status != LM_OK) {
-        player_set_error_locked(player, err);
-    }
+    /* A filter chain the engine cannot use (for example in a build without
+     * audio filters) is a sound-setting problem, not a playback failure:
+     * keep the current status and the playing track intact. */
     pthread_mutex_unlock(&player->lock);
     return status;
 }

@@ -39,5 +39,9 @@ void gfx_pop_clip(Gfx *g);
 void gfx_backdrop(Gfx *g, unsigned int cover, float cover_aspect,
                   Col top, Col bottom, float cover_mix, float time);
 void gfx_backdrop_draw(Gfx *g);
+/* Custom full-window background photo. Set tex to 0 to turn it off. */
+void gfx_set_background(Gfx *g, unsigned int tex, float aspect, float blur,
+                        float dim);
+bool gfx_has_background(const Gfx *g);
 
 #endif

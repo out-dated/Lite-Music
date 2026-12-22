@@ -2,21 +2,37 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#ifdef _WIN32
+#include <io.h>
+#include "litemusic/os_paths.h"
+#define LM_PATH_SEP ';'
+#define LM_TOOL_EXT ".exe"
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#define LM_PATH_SEP ':'
+#define LM_TOOL_EXT ""
+#endif
 
 #include "litemusic/util.h"
 
 /* Return 1 when path is an executable regular file. */
 static int is_executable(const char *path)
 {
+#ifdef _WIN32
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    return _access(path, 0) == 0;
+#else
     struct stat st;
 
     if (path == NULL || path[0] == '\0') {
@@ -26,6 +42,7 @@ static int is_executable(const char *path)
         return 0;
     }
     return access(path, X_OK) == 0;
+#endif
 }
 
 /* Find yt-dlp and copy its path into out. Returns 1 when found. */
@@ -43,11 +60,11 @@ static int find_tool(char *out, size_t size)
     if (path_env != NULL) {
         const char *p = path_env;
         while (*p != '\0') {
-            const char *end = strchr(p, ':');
+            const char *end = strchr(p, LM_PATH_SEP);
             size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
-            if (len > 0 && len + 8 < sizeof(candidate)) {
-                (void)snprintf(candidate, sizeof(candidate), "%.*s/yt-dlp",
-                               (int)len, p);
+            if (len > 0 && len + 14 < sizeof(candidate)) {
+                (void)snprintf(candidate, sizeof(candidate),
+                               "%.*s/yt-dlp" LM_TOOL_EXT, (int)len, p);
                 if (is_executable(candidate)) {
                     (void)snprintf(out, size, "%s", candidate);
                     return 1;
@@ -59,9 +76,26 @@ static int find_tool(char *out, size_t size)
             p = end + 1;
         }
     }
+#ifdef _WIN32
+    {
+        char dir[1024];
+        lm_os_exe_dir(dir, sizeof(dir));
+        (void)snprintf(candidate, sizeof(candidate), "%s/yt-dlp.exe", dir);
+        if (is_executable(candidate)) {
+            (void)snprintf(out, size, "%s", candidate);
+            return 1;
+        }
+        (void)snprintf(candidate, sizeof(candidate), "%s/resources/yt-dlp.exe",
+                       dir);
+        if (is_executable(candidate)) {
+            (void)snprintf(out, size, "%s", candidate);
+            return 1;
+        }
+    }
+#endif
     if (home != NULL) {
-        (void)snprintf(candidate, sizeof(candidate), "%s/.local/bin/yt-dlp",
-                       home);
+        (void)snprintf(candidate, sizeof(candidate), "%s/.local/bin/yt-dlp"
+                       LM_TOOL_EXT, home);
         if (is_executable(candidate)) {
             (void)snprintf(out, size, "%s", candidate);
             return 1;
@@ -74,9 +108,13 @@ static int find_tool(char *out, size_t size)
  * folder path for --ffmpeg-location. Returns 1 when found. */
 static int find_ffmpeg_dir(char *out, size_t size)
 {
+#ifdef _WIN32
+    static const char *const fixed[] = {""};
+#else
     static const char *const fixed[] = {
         "/opt/local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
     };
+#endif
     const char *env = getenv("LITEMUSIC_FFMPEG");
     const char *path_env = getenv("PATH");
     char candidate[1024];
@@ -89,11 +127,11 @@ static int find_ffmpeg_dir(char *out, size_t size)
     if (path_env != NULL) {
         const char *p = path_env;
         while (*p != '\0') {
-            const char *end = strchr(p, ':');
+            const char *end = strchr(p, LM_PATH_SEP);
             size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
-            if (len > 0 && len + 9 < sizeof(candidate)) {
-                (void)snprintf(candidate, sizeof(candidate), "%.*s/ffmpeg",
-                               (int)len, p);
+            if (len > 0 && len + 14 < sizeof(candidate)) {
+                (void)snprintf(candidate, sizeof(candidate),
+                               "%.*s/ffmpeg" LM_TOOL_EXT, (int)len, p);
                 if (is_executable(candidate)) {
                     (void)snprintf(out, size, "%.*s", (int)len, p);
                     return 1;
@@ -106,12 +144,24 @@ static int find_ffmpeg_dir(char *out, size_t size)
         }
     }
     for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+#ifdef _WIN32
+        char dir[1024];
+        lm_os_exe_dir(dir, sizeof(dir));
+        (void)snprintf(candidate, sizeof(candidate), "%s/ffmpeg.exe", dir);
+        if (is_executable(candidate)) {
+            (void)snprintf(out, size, "%s", dir);
+            return 1;
+        }
+        break;
+#else
         (void)snprintf(candidate, sizeof(candidate), "%s/ffmpeg", fixed[i]);
         if (is_executable(candidate)) {
             (void)snprintf(out, size, "%s", fixed[i]);
             return 1;
         }
+#endif
     }
+    (void)candidate;
     return 0;
 }
 
@@ -187,6 +237,86 @@ lm_ytdlp_error_kind lm_ytdlp_error_kind_of(const char *message)
     return LM_YTDLP_ERR_TRANSIENT;
 }
 
+#ifdef _WIN32
+static lm_status run_extractor(const char *tool, const char *video_id,
+                               const char *cookies_path, const char *client,
+                               char **out_url, char err[LM_ERR_BUF])
+{
+    char cmd[4096];
+    char line[2048];
+    char last_err[512] = "";
+    char url_arg[256];
+    char *url = NULL;
+    FILE *pipe;
+    int failed = 0;
+    int rc;
+    int n;
+
+    if ((size_t)snprintf(url_arg, sizeof(url_arg),
+                         "https://www.youtube.com/watch?v=%s", video_id) >=
+        sizeof(url_arg)) {
+        lm_err_set(err, "yt-dlp: video url is too long");
+        return LM_ERR_INVALID_ARG;
+    }
+    n = snprintf(cmd, sizeof(cmd),
+                 "\"%s\" -q --no-warnings --no-playlist --no-check-formats "
+                 "--socket-timeout 7 --retries 0 -f bestaudio/best "
+                 "--get-url",
+                 tool);
+    if (client != NULL && n > 0 && (size_t)n < sizeof(cmd)) {
+        n += snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                      " --extractor-args \"%s\"", client);
+    }
+    if (cookies_path != NULL && cookies_path[0] != '\0' && n > 0 &&
+        (size_t)n < sizeof(cmd)) {
+        n += snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                      " --cookies \"%s\"", cookies_path);
+    }
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        (void)snprintf(cmd + n, sizeof(cmd) - (size_t)n, " \"%s\" 2>&1",
+                       url_arg);
+    }
+    pipe = _popen(cmd, "rt");
+    if (pipe == NULL) {
+        lm_err_set(err, "yt-dlp: cannot start the program");
+        return LM_ERR_IO;
+    }
+    while (fgets(line, sizeof(line), pipe) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) {
+            continue;
+        }
+        if (strncmp(line, "http://", 7) == 0 ||
+            strncmp(line, "https://", 8) == 0) {
+            if (failed || lm_str_replace(&url, line) != 0) {
+                failed = 1;
+            }
+        } else {
+            (void)snprintf(last_err, sizeof(last_err), "%s", line);
+        }
+    }
+    rc = _pclose(pipe);
+    if (failed) {
+        free(url);
+        lm_err_set(err, "yt-dlp: out of memory");
+        return LM_ERR_NOMEM;
+    }
+    if (rc != 0 || url == NULL || url[0] == '\0') {
+        free(url);
+        if (last_err[0] != '\0') {
+            lm_err_set(err, "%s", last_err);
+        } else {
+            lm_err_set(err, "yt-dlp could not extract URL for %s", video_id);
+        }
+        return LM_ERR_HTTP;
+    }
+    *out_url = url;
+    return LM_OK;
+}
+#else
 static lm_status run_extractor(const char *tool, const char *video_id,
                                const char *cookies_path, const char *client,
                                char **out_url, char err[LM_ERR_BUF])
@@ -364,6 +494,8 @@ static lm_status run_extractor(const char *tool, const char *video_id,
     return LM_OK;
 }
 
+#endif
+
 lm_status lm_ytdlp_extract_url(const char *video_id, const char *cookies_path,
                                char **out_url, char err[LM_ERR_BUF])
 {
@@ -422,6 +554,100 @@ lm_status lm_ytdlp_extract_url(const char *video_id, const char *cookies_path,
     return run_extractor(tool, video_id, cookies_path, NULL, out_url, err);
 }
 
+#ifdef _WIN32
+lm_status lm_ytdlp_download_audio(const char *video_id, const char *dir,
+                                  const char *cookies_path, char **out_path,
+                                  char err[LM_ERR_BUF])
+{
+    char cmd[4096];
+    char tool[1024];
+    char url_arg[256];
+    char template_path[1400];
+    char ffmpeg_dir[1024] = "";
+    char path[2048] = "";
+    char line[2048];
+    int have_ffmpeg;
+    int rc;
+    int n;
+    size_t len;
+    FILE *pipe;
+
+    if (video_id == NULL || dir == NULL || out_path == NULL) {
+        lm_err_set(err, "yt-dlp: argument is NULL");
+        return LM_ERR_INVALID_ARG;
+    }
+    *out_path = NULL;
+    for (size_t i = 0; video_id[i] != '\0'; i++) {
+        if (!isalnum((unsigned char)video_id[i]) && video_id[i] != '_' &&
+            video_id[i] != '-') {
+            lm_err_set(err, "yt-dlp: invalid video id");
+            return LM_ERR_INVALID_ARG;
+        }
+    }
+    if (!runner_ok(tool, sizeof(tool))) {
+        lm_err_set(err, "yt-dlp is not installed");
+        return LM_ERR_NOT_FOUND;
+    }
+    /* cmd.exe expands %VAR%; double %% keeps the yt-dlp template literal. */
+    if ((size_t)snprintf(template_path, sizeof(template_path),
+                         "%s/%.2s(title)s.%.2s(ext)s", dir, "%%", "%%") >=
+            sizeof(template_path) ||
+        (size_t)snprintf(url_arg, sizeof(url_arg),
+                         "https://www.youtube.com/watch?v=%s", video_id) >=
+            sizeof(url_arg)) {
+        lm_err_set(err, "yt-dlp: download path is too long");
+        return LM_ERR_INVALID_ARG;
+    }
+    have_ffmpeg = find_ffmpeg_dir(ffmpeg_dir, sizeof(ffmpeg_dir));
+    n = snprintf(cmd, sizeof(cmd),
+                 "\"%s\" -q --no-warnings --no-playlist -f bestaudio/best",
+                 tool);
+    if (have_ffmpeg && n > 0 && (size_t)n < sizeof(cmd)) {
+        n += snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                      " -x --audio-format mp3 --audio-quality 0 "
+                      "--ffmpeg-location \"%s\"",
+                      ffmpeg_dir);
+    }
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        n += snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                      " --print after_move:filepath -o \"%s\"", template_path);
+    }
+    if (cookies_path != NULL && cookies_path[0] != '\0' && n > 0 &&
+        (size_t)n < sizeof(cmd)) {
+        n += snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                      " --cookies \"%s\"", cookies_path);
+    }
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        (void)snprintf(cmd + n, sizeof(cmd) - (size_t)n, " \"%s\" 2>NUL",
+                       url_arg);
+    }
+    pipe = _popen(cmd, "rt");
+    if (pipe == NULL) {
+        lm_err_set(err, "yt-dlp: cannot start the program");
+        return LM_ERR_IO;
+    }
+    while (fgets(line, sizeof(line), pipe) != NULL) {
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) {
+            line[--l] = '\0';
+        }
+        if (l > 0) {
+            (void)snprintf(path, sizeof(path), "%s", line);
+        }
+    }
+    rc = _pclose(pipe);
+    len = strlen(path);
+    if (rc != 0 || len == 0) {
+        lm_err_set(err, "yt-dlp could not download %s", video_id);
+        return LM_ERR_HTTP;
+    }
+    if (lm_str_replace(out_path, path) != 0) {
+        lm_err_set(err, "yt-dlp: out of memory");
+        return LM_ERR_NOMEM;
+    }
+    return LM_OK;
+}
+#else
 lm_status lm_ytdlp_download_audio(const char *video_id, const char *dir,
                                   const char *cookies_path, char **out_path,
                                   char err[LM_ERR_BUF])
@@ -553,6 +779,8 @@ lm_status lm_ytdlp_download_audio(const char *video_id, const char *dir,
     }
     return LM_OK;
 }
+
+#endif
 
 lm_status lm_ytdlp_download(const char *video_id, const char *cache_dir,
                             char **out_path, char err[LM_ERR_BUF])

@@ -9,7 +9,7 @@
 #include <pthread.h>
 
 #define THUMB_MAX 420
-#define THUMB_SIZE 256
+#define THUMB_SIZE 384
 #define THUMB_WORKERS 3
 
 typedef struct Thumb {
@@ -17,6 +17,8 @@ typedef struct Thumb {
     unsigned int tex;
     bool loading;
     bool failed;
+    int attempts;
+    double failed_at;
     int used;
 } Thumb;
 
@@ -38,9 +40,14 @@ typedef struct Thumbs {
 
 void thumbs_init(Thumbs *t);
 void thumbs_free(Thumbs *t);
-void thumbs_poll(Thumbs *t);
+/* Upload finished covers. Returns how many covers finished in this call. */
+int thumbs_poll(Thumbs *t);
 unsigned int thumb_for(Thumbs *t, const Track *track);
 unsigned int thumb_texture(Thumbs *t, const char *video_id);
+/* True when the cover is on screen, or loading is over (even if it failed). */
+bool thumb_ready(Thumbs *t, const char *video_id);
+/* True when the cover is ready to show, or it has used all retries. */
+bool thumb_settled(Thumbs *t, const char *video_id);
 void thumbs_clear(Thumbs *t);
 float thumb_placeholder_tone(const char *video_id);
 

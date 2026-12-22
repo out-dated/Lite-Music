@@ -2,7 +2,10 @@
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-#include <OpenGL/gl3.h>
+#ifdef _WIN32
+#define GLAD_GL_IMPLEMENTATION
+#endif
+#include "gl3.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -50,7 +53,7 @@ struct Gfx {
     int u_shape_res;
     int u_image_res, u_image_tex;
     int u_bg_res, u_bg_cover, u_bg_has, u_bg_top, u_bg_bottom, u_bg_mix,
-        u_bg_aspect, u_bg_time;
+        u_bg_aspect, u_bg_time, u_bg_mode, u_bg_dim;
     int u_blur_tex, u_blur_dir;
 
     SVert *sv;
@@ -67,6 +70,12 @@ struct Gfx {
     unsigned int bd_cover;
     float bd_aspect, bd_mix;
     float bd_top[3], bd_bottom[3];
+
+    /* User background photo. It replaces the cover wash when tex is set. */
+    unsigned int bg_user_tex;
+    float bg_user_aspect, bg_user_blur, bg_user_dim;
+    unsigned int bd_user_tex;
+    float bd_user_aspect, bd_user_blur, bd_user_dim;
 
     bool in_frame;
 };
@@ -175,7 +184,7 @@ static const char *BG_FS =
     "out vec4 frag;\n"
     "uniform vec2 u_res;\n"
     "uniform sampler2D u_cover;\n"
-    "uniform float u_has, u_mix, u_aspect, u_time;\n"
+    "uniform float u_has, u_mix, u_aspect, u_time, u_mode, u_dim;\n"
     "uniform vec3 u_top, u_bottom;\n"
     "float hash(vec2 p) {\n"
     "  return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n"
@@ -184,7 +193,22 @@ static const char *BG_FS =
     "  float sa = u_res.x / max(u_res.y, 1.0);\n"
     "  vec3 base = mix(u_bottom, u_top, smoothstep(0.0, 1.0, v_uv.y));\n"
     "  vec3 outc = base;\n"
-    "  if (u_has > 0.5) {\n"
+    "  if (u_mode > 0.5) {\n"
+    "    float ia = u_aspect / max(sa, 0.0001);\n"
+    "    vec2 tc = v_uv;\n"
+    "    if (ia > 1.0) {\n"
+    "      tc.x = (tc.x - 0.5) / ia + 0.5;\n"
+    "    } else {\n"
+    "      tc.y = (tc.y - 0.5) * ia + 0.5;\n"
+    "    }\n"
+    "    tc.y = 1.0 - tc.y;\n"
+    "    vec3 art = texture(u_cover, clamp(tc, 0.002, 0.998)).rgb;\n"
+    "    outc = art * (1.0 - clamp(u_dim, 0.0, 0.9));\n"
+    "    float lightbase = smoothstep(0.55, 0.85, dot(base, vec3(0.3333)));\n"
+    "    outc = mix(outc, base, 0.34 * lightbase);\n"
+    "    float vv = length((v_uv - 0.5) * vec2(1.14, 1.0));\n"
+    "    outc *= 1.0 - 0.34 * (1.0 - lightbase) * smoothstep(0.34, 1.0, vv);\n"
+    "  } else if (u_has > 0.5) {\n"
     "    vec2 rel = v_uv - vec2(0.52, 0.46);\n"
     "    float ca = u_aspect / max(sa, 0.0001);\n"
     "    if (ca < 1.0) {\n"
@@ -199,8 +223,10 @@ static const char *BG_FS =
     "    art = mix(vec3(luma), art, 0.72) * 0.52;\n"
     "    outc = mix(base, art, u_mix);\n"
     "  }\n"
-    "  float v = length((v_uv - 0.5) * vec2(1.18, 1.0));\n"
-    "  outc *= 1.0 - 0.66 * smoothstep(0.24, 0.94, v);\n"
+    "  if (u_mode < 0.5) {\n"
+    "    float v = length((v_uv - 0.5) * vec2(1.18, 1.0));\n"
+    "    outc *= 1.0 - 0.66 * smoothstep(0.24, 0.94, v);\n"
+    "  }\n"
     "  frag = vec4(outc, 1.0);\n"
     "}\n";
 
@@ -322,6 +348,12 @@ bool gfx_init(Gfx *g, char *err, size_t err_size)
     unsigned char px[4] = {255, 255, 255, 255};
 
     memset(g, 0, sizeof(*g));
+#ifdef _WIN32
+    if (gladLoadGL((GLADloadfunc)glfwGetProcAddress) == 0) {
+        (void)snprintf(err, err_size, "OpenGL 3.2 is not available");
+        return false;
+    }
+#endif
     g->shape_prog = program(SHAPE_VS, SHAPE_FS, shape_attrs, 7, err,
                             err_size);
     if (g->shape_prog == 0) {
@@ -438,6 +470,8 @@ bool gfx_init(Gfx *g, char *err, size_t err_size)
     g->u_bg_mix = glGetUniformLocation(g->bg_prog, "u_mix");
     g->u_bg_aspect = glGetUniformLocation(g->bg_prog, "u_aspect");
     g->u_bg_time = glGetUniformLocation(g->bg_prog, "u_time");
+    g->u_bg_mode = glGetUniformLocation(g->bg_prog, "u_mode");
+    g->u_bg_dim = glGetUniformLocation(g->bg_prog, "u_dim");
     g->u_blur_tex = glGetUniformLocation(g->blur_prog, "u_tex");
     g->u_blur_dir = glGetUniformLocation(g->blur_prog, "u_dir");
 
@@ -524,8 +558,26 @@ void gfx_begin(Gfx *g, int width, int height, float scale)
     glScissor(0, 0, g->fbw, g->fbh);
 
     {
-        int want_bw = width / 3;
-        int want_bh = height / 3;
+        int want_bw;
+        int want_bh;
+
+        /* A photo background needs full resolution so blur 0 stays sharp.
+         * A blurred photo runs at half length: the blur hides the smaller
+         * pixels and the blur passes touch 4x fewer pixels, so theme blends
+         * and slider drags stay smooth. The generated cover wash stays at
+         * one third for speed. */
+        if (g->bg_user_tex != 0) {
+            if (g->bg_user_blur > 0.001f) {
+                want_bw = (g->fbw + 1) / 2;
+                want_bh = (g->fbh + 1) / 2;
+            } else {
+                want_bw = g->fbw;
+                want_bh = g->fbh;
+            }
+        } else {
+            want_bw = width / 3;
+            want_bh = height / 3;
+        }
         if (want_bw < 1) {
             want_bw = 1;
         }
@@ -555,24 +607,40 @@ void gfx_clear(Gfx *g, Col c)
 
 static void grow_s(Gfx *g, int need)
 {
+    int cap;
+    SVert *grown;
+
     if (g->sv_count + need <= g->sv_cap) {
         return;
     }
-    while (g->sv_count + need > g->sv_cap) {
-        g->sv_cap *= 2;
+    cap = g->sv_cap;
+    while (g->sv_count + need > cap) {
+        cap *= 2;
     }
-    g->sv = realloc(g->sv, sizeof(SVert) * (size_t)g->sv_cap);
+    grown = realloc(g->sv, sizeof(SVert) * (size_t)cap);
+    if (grown != NULL) {
+        g->sv = grown;
+        g->sv_cap = cap;
+    }
 }
 
 static void grow_i(Gfx *g, int need)
 {
+    int cap;
+    IVert *grown;
+
     if (g->iv_count + need <= g->iv_cap) {
         return;
     }
-    while (g->iv_count + need > g->iv_cap) {
-        g->iv_cap *= 2;
+    cap = g->iv_cap;
+    while (g->iv_count + need > cap) {
+        cap *= 2;
     }
-    g->iv = realloc(g->iv, sizeof(IVert) * (size_t)g->iv_cap);
+    grown = realloc(g->iv, sizeof(IVert) * (size_t)cap);
+    if (grown != NULL) {
+        g->iv = grown;
+        g->iv_cap = cap;
+    }
 }
 
 static void flush_shapes(Gfx *g)
@@ -637,6 +705,9 @@ static void push_quad(Gfx *g, LRect r, float tl, float tr, float br, float bl,
     static const float py[6] = {0, 0, 1, 0, 1, 1};
 
     grow_s(g, 6);
+    if (g->sv_count + 6 > g->sv_cap) {
+        return;
+    }
     v = &g->sv[g->sv_count];
     for (i = 0; i < 6; i++) {
         v[i].x = r.x + r.w * px[i];
@@ -760,6 +831,9 @@ void gfx_image_uv(Gfx *g, unsigned int tex, LRect r, float radius, bool mask,
         g->cur_tex = tex;
     }
     grow_i(g, 6);
+    if (g->iv_count + 6 > g->iv_cap) {
+        return;
+    }
     v = &g->iv[g->iv_count];
     for (i = 0; i < 6; i++) {
         float fx = px[i];
@@ -789,16 +863,37 @@ void gfx_image(Gfx *g, unsigned int tex, LRect r, float radius, bool mask,
                  tint);
 }
 
+void gfx_set_background(Gfx *g, unsigned int tex, float aspect, float blur,
+                        float dim)
+{
+    g->bg_user_tex = tex;
+    g->bg_user_aspect = aspect > 0.0f ? aspect : 1.0f;
+    g->bg_user_blur = clampf(blur, 0.0f, 1.0f);
+    g->bg_user_dim = clampf(dim, 0.0f, 0.9f);
+}
+
+bool gfx_has_background(const Gfx *g)
+{
+    return g->bg_user_tex != 0;
+}
+
 void gfx_backdrop(Gfx *g, unsigned int cover, float cover_aspect, Col top,
                   Col bottom, float cover_mix, float time)
 {
     int i;
+    int passes;
+    float radius;
+    bool custom = g->bg_user_tex != 0;
 
     if (g->backdrop_valid && g->bd_cover == cover &&
         g->bd_aspect == cover_aspect && g->bd_mix == cover_mix &&
         g->bd_top[0] == top.r && g->bd_top[1] == top.g &&
         g->bd_top[2] == top.b && g->bd_bottom[0] == bottom.r &&
-        g->bd_bottom[1] == bottom.g && g->bd_bottom[2] == bottom.b) {
+        g->bd_bottom[1] == bottom.g && g->bd_bottom[2] == bottom.b &&
+        g->bd_user_tex == g->bg_user_tex &&
+        g->bd_user_aspect == g->bg_user_aspect &&
+        g->bd_user_blur == g->bg_user_blur &&
+        g->bd_user_dim == g->bg_user_dim) {
         return;
     }
     g->backdrop_valid = true;
@@ -811,6 +906,10 @@ void gfx_backdrop(Gfx *g, unsigned int cover, float cover_aspect, Col top,
     g->bd_bottom[0] = bottom.r;
     g->bd_bottom[1] = bottom.g;
     g->bd_bottom[2] = bottom.b;
+    g->bd_user_tex = g->bg_user_tex;
+    g->bd_user_aspect = g->bg_user_aspect;
+    g->bd_user_blur = g->bg_user_blur;
+    g->bd_user_dim = g->bg_user_dim;
 
     gfx_flush(g);
     glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
@@ -819,27 +918,46 @@ void gfx_backdrop(Gfx *g, unsigned int cover, float cover_aspect, Col top,
     glUseProgram(g->bg_prog);
     glUniform2f(g->u_bg_res, (float)g->bw, (float)g->bh);
     glUniform1i(g->u_bg_cover, 0);
-    glUniform1f(g->u_bg_has, cover != 0 ? 1.0f : 0.0f);
+    glUniform1f(g->u_bg_has, custom || cover != 0 ? 1.0f : 0.0f);
     glUniform1f(g->u_bg_mix, clampf(cover_mix, 0.0f, 1.0f));
-    glUniform1f(g->u_bg_aspect, cover_aspect > 0.0f ? cover_aspect : 1.0f);
+    glUniform1f(g->u_bg_mode, custom ? 1.0f : 0.0f);
+    glUniform1f(g->u_bg_dim, g->bg_user_dim);
+    glUniform1f(g->u_bg_aspect,
+                custom ? g->bg_user_aspect
+                       : (cover_aspect > 0.0f ? cover_aspect : 1.0f));
     glUniform1f(g->u_bg_time, time);
     glUniform3f(g->u_bg_top, top.r, top.g, top.b);
     glUniform3f(g->u_bg_bottom, bottom.r, bottom.g, bottom.b);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, cover != 0 ? cover : g->white);
+    glBindTexture(GL_TEXTURE_2D,
+                  custom ? g->bg_user_tex : (cover != 0 ? cover : g->white));
     glBindVertexArray(g->fs_vao);
     glViewport(0, 0, g->bw, g->bh);
     glScissor(0, 0, g->bw, g->bh);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
+    /* Each blur pass spreads the backdrop. At blur 0 the photo is drawn
+     * as-is: no blur pass runs, so the image stays sharp. Bigger user blur
+     * values use wider steps and more passes, and only run when the look
+     * changes. */
+    if (custom) {
+        float base = 1.0f + g->bg_user_blur * g->bg_user_blur * 17.0f;
+        radius = base * 3.0f * ((float)g->bw / (float)g->w);
+        passes = g->bg_user_blur > 0.001f
+                     ? 1 + (int)(g->bg_user_blur * 2.99f)
+                     : 0;
+    } else {
+        radius = 3.4f;
+        passes = 1;
+    }
     glUseProgram(g->blur_prog);
     glUniform1i(g->u_blur_tex, 0);
     glBindVertexArray(g->fs_vao);
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < passes; i++) {
         glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, g->tex_b, 0);
-        glUniform2f(g->u_blur_dir, 3.4f / (float)g->bw, 0.0f);
+        glUniform2f(g->u_blur_dir, radius / (float)g->bw, 0.0f);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, g->tex_a);
         glViewport(0, 0, g->bw, g->bh);
@@ -848,7 +966,7 @@ void gfx_backdrop(Gfx *g, unsigned int cover, float cover_aspect, Col top,
 
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, g->tex_a, 0);
-        glUniform2f(g->u_blur_dir, 0.0f, 3.4f / (float)g->bh);
+        glUniform2f(g->u_blur_dir, 0.0f, radius / (float)g->bh);
         glBindTexture(GL_TEXTURE_2D, g->tex_b);
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }

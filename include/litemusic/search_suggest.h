@@ -54,6 +54,11 @@ void lm_suggest_set_debounce(lm_suggest *suggest, int milliseconds);
  * pending work and publishes an empty result. */
 void lm_suggest_query(lm_suggest *suggest, const char *query);
 
+/* Queue a complete query (for example a feed seed, not live typing). When
+ * fast is not zero the debounce wait is skipped, so the answer comes back as
+ * soon as the network allows. */
+void lm_suggest_query_ex(lm_suggest *suggest, const char *query, int fast);
+
 /* Returns 1 and moves the newest finished result into out when one is
  * ready, 0 otherwise. out must be initialised; it is overwritten. */
 int lm_suggest_poll(lm_suggest *suggest, lm_suggest_result *out);

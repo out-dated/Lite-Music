@@ -8,7 +8,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "litemusic/os_paths.h"
 #include "litemusic/util.h"
+#include "litemusic/win_compat.h"
 
 #define LM_DSP_BASS_RANGE 12.0
 #define LM_DSP_GAIN_RANGE 12.0
@@ -144,6 +146,13 @@ int lm_dsp_build_af(const lm_dsp_settings *settings, char *buf, size_t size)
 
 char *lm_dsp_default_path(void)
 {
+#ifdef _WIN32
+    char path[1024];
+    char dir[1024];
+
+    lm_os_config(dir, sizeof(dir));
+    (void)snprintf(path, sizeof(path), "%s/audio.conf", dir);
+#else
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     char path[1024];
@@ -154,6 +163,7 @@ char *lm_dsp_default_path(void)
         (void)snprintf(path, sizeof(path), "%s/.config/litemusic/audio.conf",
                        home != NULL ? home : ".");
     }
+#endif
     {
         char *out = NULL;
         if (lm_str_replace(&out, path) != 0) {

@@ -7,13 +7,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "litemusic/http.h"
 #include "litemusic/innertube_config.h"
 #include "litemusic/json.h"
+#include "litemusic/os_paths.h"
 #include "litemusic/ytdlp.h"
 #include "litemusic/util.h"
+#include "litemusic/win_compat.h"
 
 #define LM_PLAYER_URL \
     "https://www.youtube.com/youtubei/v1/player?key=%s&prettyPrint=false"
@@ -210,6 +214,17 @@ static void cache_store(resolver_impl *impl, const char *video_id,
 
 static void cache_path_init(resolver_impl *impl)
 {
+#ifdef _WIN32
+    char dir[960];
+
+    impl->cache_path[0] = '\0';
+    lm_os_server_cache(dir, sizeof(dir));
+    lm_os_mkdirs(dir);
+    (void)snprintf(impl->cache_path, sizeof(impl->cache_path),
+                   "%s/stream-urls.txt", dir);
+    (void)snprintf(impl->cache_dir, sizeof(impl->cache_dir), "%s", dir);
+    return;
+#else
     const char *xdg = getenv("XDG_CACHE_HOME");
     const char *home = getenv("HOME");
     char dir[960];
@@ -234,6 +249,7 @@ static void cache_path_init(resolver_impl *impl)
     (void)snprintf(impl->cache_path, sizeof(impl->cache_path),
                    "%s/stream-urls.txt", dir);
     (void)snprintf(impl->cache_dir, sizeof(impl->cache_dir), "%s", dir);
+#endif
 }
 
 /* A downloaded song plays from disk at once, with no network and no expiry.

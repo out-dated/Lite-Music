@@ -17,7 +17,10 @@ static void player_room(App *a, float t)
                  cover != 0 ? (TH.dark ? 0.62f : 0.16f) : 0.0f, a->time);
     gfx_backdrop_draw(a->g);
     gfx_rect(a->g, rect(0.0f, 0.0f, (float)a->w, (float)a->h), 0.0f,
-             col_alpha(TH.bg_bottom, (TH.dark ? 0.42f : 0.28f) + 0.16f * t));
+             col_alpha(TH.bg_bottom,
+                       gfx_has_background(a->g)
+                           ? 0.08f + 0.06f * t
+                           : (TH.dark ? 0.42f : 0.28f) + 0.16f * t));
 }
 
 void view_player(App *a)
@@ -48,6 +51,7 @@ void view_player(App *a)
         for (int i = 0; i < ui->key_count; i++) {
             if (ui->key[i] == 256) {
                 a->now_open = false;
+                a->lyrics_open = false;
             }
         }
     }
@@ -57,6 +61,7 @@ void view_player(App *a)
                             ICO_CLOSE, 20.0f, col_alpha(TH.text, 0.55f),
                             TH.text, false)) {
         a->now_open = false;
+        a->lyrics_open = false;
     }
 
     if (!m->has_current) {
@@ -92,8 +97,13 @@ void view_player(App *a)
 
     {
         int64_t dur = m->duration_ms > 0 ? m->duration_ms : 1;
-        int64_t pos = a->seek_drag ? (int64_t)(a->seek_t * dur)
-                                   : model_position(m);
+        int64_t pos = model_position(m);
+        if (pos < 0) {
+            pos = 0;
+        }
+        if (pos > dur) {
+            pos = dur;
+        }
         float p = clampf((float)pos / (float)dur, 0.0f, 1.0f);
         LRect line = rect(tx, art.y + 200.0f, tw, 4.0f);
         LRect hit = rect(tx, line.y - 10.0f, tw, 24.0f);
@@ -102,12 +112,10 @@ void view_player(App *a)
         gfx_rect(a->g, line, 2.0f, col_alpha(TH.stroke_hi, 0.7f));
         gfx_rect(a->g, rect(line.x, line.y, line.w * p, line.h), 2.0f,
                  TH.accent);
-        if (hot || a->seek_drag) {
-            gfx_rect(a->g,
-                     rect(line.x + line.w * p - 6.0f, line.y - 4.0f, 12.0f,
-                          12.0f),
-                     6.0f, col_hex(0xFFFFFF, 0.95f));
-        }
+        gfx_rect(a->g,
+                 rect(line.x + line.w * p - 6.0f, line.y - 4.0f, 12.0f,
+                      12.0f),
+                 6.0f, col_hex(0xFFFFFF, 0.95f));
         lm_time(pos, t1, sizeof(t1));
         lm_time(m->duration_ms, t2, sizeof(t2));
         font_text(a->g, a->font,
@@ -119,30 +127,46 @@ void view_player(App *a)
         if (hot && ui->pressed_now) {
             a->seek_drag = true;
             a->seek_t = clampf((ui->mouse.x - line.x) / line.w, 0.0f, 1.0f);
+            p = a->seek_t;
+            pos = (int64_t)(a->seek_t * dur);
         }
         if (a->seek_drag) {
             a->seek_t = clampf((ui->mouse.x - line.x) / line.w, 0.0f, 1.0f);
-            if (!ui->down) {
-                a->seek_drag = false;
-                model_seek(m, &a->ipc, (int64_t)(a->seek_t * dur));
-            }
+            p = a->seek_t;
+            pos = (int64_t)(a->seek_t * dur);
+        }
+        if (ui->released && a->seek_drag) {
+            a->seek_drag = false;
+            model_seek(m, &a->ipc, (int64_t)(a->seek_t * dur));
         }
     }
 
-    controls = rect(tx, art.y + art.h - 166.0f, 240.0f, 64.0f);
+    controls = rect(tx, art.y + art.h - 166.0f, 340.0f, 64.0f);
     {
         float cy = controls.y + 32.0f;
+        if (ui_icon_button_rect(&a->ctx, 7019,
+                                rect(tx, cy - 20.0f, 44.0f, 40.0f),
+                                ICO_SHUFFLE, 19.0f,
+                                a->shuffle_on ? TH.accent : TH.text_mute,
+                                TH.text, a->shuffle_on)) {
+            app_toggle_shuffle(a);
+        }
         if (ui_icon_button_rect(&a->ctx, 7010,
-                                rect(tx, cy - 22.0f, 44.0f, 44.0f), ICO_PREV,
-                                22.0f, TH.text_dim, TH.text, false)) {
-            model_prev(m, &a->ipc);
+                                rect(tx + 46.0f, cy - 22.0f, 44.0f, 44.0f),
+                                ICO_PREV, 22.0f, TH.text_dim, TH.text,
+                                false)) {
+            app_prev(a);
         }
         {
-            LRect pb = rect(tx + 58.0f, cy - 32.0f, 64.0f, 64.0f);
+            LRect pb = rect(tx + 94.0f, cy - 32.0f, 64.0f, 64.0f);
             bool hot = ui_hot(ui, pb);
             float h = ui_anim(ui, 7011, hot, 16.0f);
+            if (hot) {
+                gfx_shadow(a->g, pb, 32.0f, 16.0f, 4.0f,
+                           col_alpha(TH.shadow, TH.shadow.a * 0.6f));
+            }
             gfx_rect(a->g, pb, 32.0f,
-                     col_mix(TH.text, TH.accent, 0.20f + h * 0.35f));
+                     col_mix(TH.text, TH.accent, 0.08f + h * 0.24f));
             icon_draw(a->g, &a->icons, playing ? ICO_PAUSE : ICO_PLAY,
                       rect(pb.x + 17.0f, pb.y + 17.0f, 30.0f, 30.0f), TH.ink);
             if (ui_pressed(ui, 7012, pb, true)) {
@@ -150,19 +174,41 @@ void view_player(App *a)
             }
         }
         if (ui_icon_button_rect(&a->ctx, 7013,
-                                rect(tx + 136.0f, cy - 22.0f, 44.0f, 44.0f),
-                                ICO_NEXT, 22.0f, TH.text_dim, TH.text, false)) {
-            model_next(m, &a->ipc);
+                                rect(tx + 162.0f, cy - 22.0f, 44.0f, 44.0f),
+                                ICO_NEXT, 22.0f, TH.text_dim, TH.text,
+                                false)) {
+            app_next(a);
+        }
+        {
+            LRect rep = rect(tx + 210.0f, cy - 20.0f, 44.0f, 40.0f);
+            bool rep_on = a->repeat_mode > 0;
+            if (ui_icon_button_rect(&a->ctx, 7020, rep, ICO_REPEAT, 19.0f,
+                                    rep_on ? TH.accent : TH.text_mute,
+                                    TH.text, rep_on)) {
+                app_cycle_repeat(a);
+            }
+            if (a->repeat_mode == 2) {
+                LRect dot = rect(rep.x + 27.0f, rep.y + 0.0f, 14.0f, 14.0f);
+                gfx_rect(a->g, dot, 7.0f, TH.accent);
+                font_text_weight(a->g, a->font, dot, 9.0f, TH.ink, 1, "1",
+                                 0.2f);
+            }
         }
         {
             bool fav = model_is_favorite(m, m->current.video_id);
             if (ui_icon_button_rect(
                     &a->ctx, 7014,
-                    rect(tx + 196.0f, cy - 20.0f, 40.0f, 40.0f),
+                    rect(tx + 262.0f, cy - 20.0f, 40.0f, 40.0f),
                     fav ? ICO_HEART_FILL : ICO_HEART, 19.0f,
                     fav ? TH.accent : TH.text_mute, TH.text, fav)) {
                 model_favorite(m, &m->current);
             }
+        }
+        if (ui_icon_button_rect(&a->ctx, 7021,
+                                rect(tx + 308.0f, cy - 20.0f, 40.0f, 40.0f),
+                                ICO_PLAYLIST, 19.0f, TH.text_mute, TH.text,
+                                false)) {
+            app_add_to_playlist_prompt(a, &m->current);
         }
     }
 
@@ -170,9 +216,12 @@ void view_player(App *a)
         float vy = art.y + art.h - 52.0f;
         float v = (float)m->volume;
         bool muted = m->volume <= 0;
-        icon_draw(a->g, &a->icons,
-                  muted ? ICO_VOLUME_MUTE : ICO_VOLUME,
-                  rect(tx, vy - 5.0f, 22.0f, 22.0f), TH.text_mute);
+        if (ui_icon_button_rect(&a->ctx, 7018,
+                                rect(tx - 4.0f, vy - 9.0f, 30.0f, 30.0f),
+                                muted ? ICO_VOLUME_MUTE : ICO_VOLUME, 20.0f,
+                                TH.text_mute, TH.text, false)) {
+            model_volume(m, &a->ipc, muted ? 70 : 0);
+        }
         if (ui_slider(&a->ctx, 7015, rect(tx + 34.0f, vy - 1.0f, 116.0f, 16.0f),
                       &v, 0.0f, 100.0f, col_alpha(TH.accent, 0.85f))) {
             model_volume(m, &a->ipc, (int)(v + 0.5f));
@@ -186,7 +235,7 @@ void view_player(App *a)
                       rect(tx + 296.0f, vy - 12.0f, 108.0f, 34.0f),
                       "Lyrics", ICO_NOTE,
                       a->lyrics_open ? BTN_ACCENT : BTN_GHOST, true)) {
-            a->lyrics_open = !a->lyrics_open;
+            app_lyrics(a);
         }
     }
 
@@ -203,7 +252,7 @@ void view_player(App *a)
         float ly;
         gfx_shadow(a->g, panel, 18.0f, 20.0f, 6.0f,
                    col_alpha(TH.shadow, TH.shadow.a * lt));
-        gfx_rect(a->g, panel, 18.0f, col_alpha(TH.panel, 0.92f * lt));
+        gfx_rect(a->g, panel, 18.0f, theme_fill(TH.panel, 0.92f * lt));
         gfx_border(a->g, panel, 18.0f, 1.0f, col_alpha(TH.stroke_hi, lt));
         font_text_weight(a->g, a->font,
                          rect(panel.x + 20.0f, panel.y + 18.0f, panel.w - 40.0f, 24.0f),

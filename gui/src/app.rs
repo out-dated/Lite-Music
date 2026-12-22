@@ -73,6 +73,12 @@ pub struct LiteMusicApp {
     pub dsp: DspSettings,
     pub prefs_open: bool,
     pub config: GuiConfig,
+    // Discord Rich Presence (stored and driven by the local server)
+    pub discord_enabled: bool,
+    pub discord_connected: bool,
+    pub discord_client_id: String,
+    pub discord_id_edit: String,
+    pub discord_id_dirty: bool,
 
     // Async media/metadata & rendering helpers
     pub media: MediaFetcher,
@@ -175,6 +181,11 @@ impl LiteMusicApp {
             prefs_open: false,
             last_applied_theme: Some((config.theme, config.compact_density)),
             config,
+            discord_enabled: true,
+            discord_connected: false,
+            discord_client_id: String::new(),
+            discord_id_edit: String::new(),
+            discord_id_dirty: false,
             media: MediaFetcher::new(),
             motion: MotionState::default(),
             theme_from: theme.clone(),
@@ -653,6 +664,18 @@ impl LiteMusicApp {
                         speed,
                         pitch_semitones,
                     };
+                }
+                DaemonEvent::Discord {
+                    enabled,
+                    connected,
+                    client_id,
+                } => {
+                    self.discord_enabled = enabled;
+                    self.discord_connected = connected;
+                    if !self.discord_id_dirty {
+                        self.discord_id_edit = client_id.clone();
+                    }
+                    self.discord_client_id = client_id;
                 }
                 DaemonEvent::Lyrics {
                     video_id,

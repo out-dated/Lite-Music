@@ -2,9 +2,14 @@
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-#include <OpenGL/gl3.h>
+#include "gl3.h"
 
+#ifndef _WIN32
 #include <CoreGraphics/CoreGraphics.h>
+#endif
+
+#include "img.h"
+#include "litemusic/os_paths.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -116,8 +121,93 @@ static const IconDef DEFS[ICO_COUNT] = {
                         "M 4.8 4.8 L 17.2 17.2",
                         false},
     [ICO_DISC] = {"O 12 12 8.4 O 12 12 2.4", false},
+    [ICO_SHUFFLE] = {"M 3.6 7.2 L 8.2 7.2 C 12.2 7.2 12.4 16.8 16.4 16.8 "
+                     "L 20.4 16.8 M 17.6 14 L 20.5 16.8 L 17.6 19.6 "
+                     "M 3.6 16.8 L 8.2 16.8 C 10.1 16.8 11.3 15.2 12.3 13.4 "
+                     "M 14.5 9.8 C 15.2 8.2 15.9 7.2 16.4 7.2 L 20.4 7.2 "
+                     "M 17.6 4.4 L 20.5 7.2 L 17.6 10",
+                     false},
+    [ICO_REPEAT] = {"M 4.6 11.6 L 4.6 9.8 C 4.6 8.3 5.8 7.1 7.3 7.1 "
+                    "L 18.6 7.1 M 16 4.5 L 18.6 7.1 L 16 9.7 "
+                    "M 19.4 12.4 L 19.4 14.2 C 19.4 15.7 18.2 16.9 16.7 16.9 "
+                    "L 5.4 16.9 M 8 19.5 L 5.4 16.9 L 8 14.3",
+                    false},
+    [ICO_USER] = {"O 12 8.4 3.8 M 4.8 19.8 C 5.4 16 8.3 14 12 14 "
+                  "C 15.7 14 18.6 16 19.2 19.8",
+                  false},
+    [ICO_PLAYLIST] = {"M 4 6.6 L 15.2 6.6 M 4 11.4 L 12.4 11.4 "
+                      "M 4 16.2 L 10.8 16.2 M 16.6 12.6 L 16.6 20 "
+                      "M 12.9 16.3 L 20.3 16.3",
+                      false},
+    [ICO_BELL] = {"M 6.2 16.4 L 6.2 11.2 C 6.2 7.8 8.6 5.2 12 5.2 "
+                  "C 15.4 5.2 17.8 7.8 17.8 11.2 L 17.8 16.4 L 19.6 18.4 "
+                  "L 4.4 18.4 Z M 10 20.6 C 10.4 21.4 11.1 21.8 12 21.8 "
+                  "C 12.9 21.8 13.6 21.4 14 20.6",
+                  false},
 };
 
+#ifdef _WIN32
+/* Windows: the atlas is pre-rendered from the same paths (packaging/
+ * icons-atlas.png) and loaded with stb_image. */
+static bool icons_load(Icons *ic, const char *path, char *err, size_t err_size)
+{
+    unsigned char *pixels;
+    int w = 0;
+    int h = 0;
+    int i;
+
+    pixels = lm_img_load_rgba(path, 0, &w, &h);
+    if (pixels == NULL || w != ATLAS || h != ATLAS) {
+        free(pixels);
+        return false;
+    }
+    glGenTextures(1, (GLuint *)&ic->tex);
+    glBindTexture(GL_TEXTURE_2D, ic->tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ATLAS, ATLAS, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, pixels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    free(pixels);
+    for (i = 0; i < ICO_COUNT; i++) {
+        int col = i % COLS;
+        int row = i / COLS;
+        ic->uv[i][0] = v2((float)(col * CELL) / (float)ATLAS,
+                          (float)(row * CELL) / (float)ATLAS);
+        ic->uv[i][1] = v2((float)((col + 1) * CELL) / (float)ATLAS,
+                          (float)((row + 1) * CELL) / (float)ATLAS);
+    }
+    (void)err;
+    (void)err_size;
+    return true;
+}
+
+bool icons_init(Icons *ic, char *err, size_t err_size)
+{
+    char exe[1024];
+    char path[1200];
+    static const char *const rel[] = {
+        "%s/resources/icons-atlas.png",
+        "%s/../resources/icons-atlas.png",
+        "packaging/icons-atlas.png",
+        "../packaging/icons-atlas.png",
+    };
+    size_t i;
+
+    memset(ic, 0, sizeof(*ic));
+    lm_os_exe_dir(exe, sizeof(exe));
+    for (i = 0; i < sizeof(rel) / sizeof(rel[0]); i++) {
+        snprintf(path, sizeof(path), rel[i], exe);
+        if (icons_load(ic, path, err, err_size)) {
+            return true;
+        }
+    }
+    (void)snprintf(err, err_size, "icons: icons-atlas.png not found");
+    return false;
+}
+#else
 typedef struct Parser {
     const char *s;
     bool fill_mode;
@@ -248,10 +338,10 @@ bool icons_init(Icons *ic, char *err, size_t err_size)
         col = i % COLS;
         row = i / COLS;
         CGContextSaveGState(ctx);
-        CGContextTranslateCTM(ctx, (CGFloat)(col * CELL),
-                              (CGFloat)(ATLAS - row * CELL));
-        CGContextScaleCTM(ctx, (CGFloat)CELL / 24.0f,
-                          -(CGFloat)CELL / 24.0f);
+        CGContextTranslateCTM(ctx, (CGFloat)(col * CELL + 2),
+                              (CGFloat)(ATLAS - row * CELL - 2));
+        CGContextScaleCTM(ctx, (CGFloat)(CELL - 4) / 24.0f,
+                          -(CGFloat)(CELL - 4) / 24.0f);
         path = CGPathCreateMutable();
         p.s = def->path;
         p.fill_mode = def->fill;
@@ -274,10 +364,10 @@ bool icons_init(Icons *ic, char *err, size_t err_size)
         CGPathRelease(path);
         CGContextRestoreGState(ctx);
 
-        ic->uv[i][0] = v2((float)(col * CELL + 1) / (float)ATLAS,
-                          (float)(row * CELL + 1) / (float)ATLAS);
-        ic->uv[i][1] = v2((float)((col + 1) * CELL - 1) / (float)ATLAS,
-                          (float)((row + 1) * CELL - 1) / (float)ATLAS);
+        ic->uv[i][0] = v2((float)(col * CELL) / (float)ATLAS,
+                          (float)(row * CELL) / (float)ATLAS);
+        ic->uv[i][1] = v2((float)((col + 1) * CELL) / (float)ATLAS,
+                          (float)((row + 1) * CELL) / (float)ATLAS);
     }
     CGContextRelease(ctx);
 
@@ -294,6 +384,13 @@ bool icons_init(Icons *ic, char *err, size_t err_size)
         px[2] = (unsigned char)((unsigned int)px[2] * 255u / a);
     }
 
+    {
+        /* Dev helper: write the atlas so the Windows build can load it. */
+        const char *dump = getenv("LM_ICONS_OUT");
+        if (dump != NULL && dump[0] != '\0') {
+            (void)lm_img_write_png_topdown(dump, ATLAS, ATLAS, pixels);
+        }
+    }
     glGenTextures(1, (GLuint *)&ic->tex);
     glBindTexture(GL_TEXTURE_2D, ic->tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -306,6 +403,8 @@ bool icons_init(Icons *ic, char *err, size_t err_size)
     free(pixels);
     return true;
 }
+
+#endif
 
 void icons_shutdown(Icons *ic)
 {

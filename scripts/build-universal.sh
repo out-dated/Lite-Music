@@ -69,10 +69,18 @@ for src in "$ROOT"/src/cgui/*.c "$ROOT"/third_party/yyjson/yyjson.c; do
         clang $CFLAGS -c "$src" -o "$obj"
     fi
 done
+MOBJ="$OBJ/media_keys.o"
+if [ ! -f "$MOBJ" ] || [ "$ROOT/src/cgui/media_keys.m" -nt "$MOBJ" ] || \
+   [ "$ROOT/src/cgui/media_keys.h" -nt "$MOBJ" ]; then
+    clang -O2 -g -Wall -Wextra -fobjc-arc -fblocks \
+        -mmacosx-version-min=10.15 -arch x86_64 -arch arm64 \
+        -I"$ROOT/include" -I"$ROOT/src/cgui" -I"$GLFW_SRC/include" \
+        -c "$ROOT/src/cgui/media_keys.m" -o "$MOBJ"
+fi
 clang $CFLAGS "$OBJ"/*.o "$ROOT/build/glfw-universal/src/libglfw3.a" \
     -framework Cocoa -framework OpenGL -framework IOKit \
     -framework CoreVideo -framework CoreGraphics -framework ImageIO \
-    -framework CoreFoundation \
+    -framework CoreFoundation -framework MediaPlayer \
     -lcurl -lpthread -lm -o "$BUILD/litemusic-c"
 sh "$ROOT/scripts/make-c-app.sh" "$BUILD"
 

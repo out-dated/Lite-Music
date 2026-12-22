@@ -17,6 +17,7 @@ void font_begin_frame(Font *f);
 unsigned font_texture(Font *f);
 
 float font_measure(Font *f, float size, const char *text);
+float font_measure_weight(Font *f, float size, const char *text, float weight);
 float font_line_height(Font *f, float size);
 
 void font_draw(Gfx *g, Font *f, float x, float baseline, float size, Col c,

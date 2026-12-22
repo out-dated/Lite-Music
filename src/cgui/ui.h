@@ -10,7 +10,7 @@
 #include "icons.h"
 #include "lm.h"
 
-#define UI_ANIMS 192
+#define UI_ANIMS 512
 #define UI_KEYS 24
 #define UI_CHARS 48
 
@@ -47,6 +47,8 @@ typedef struct Ui {
 
     double blink;
     bool in_scroll;
+    bool blocked; /* a modal sheet is open: background widgets ignore input */
+    bool animating; /* a widget animation is still in motion this frame */
 } Ui;
 
 typedef struct Ctx {
@@ -58,7 +60,12 @@ typedef struct Ctx {
 
 typedef struct Scroll {
     float y, target, vel;
+    float content_h; /* last measured content height */
     float show; /* scrollbar visibility, faded in on hover/wheel */
+    float drag_y; /* scroll position when a scrollbar drag starts */
+    float drag_mouse; /* mouse y when a scrollbar drag starts */
+    float drag_max; /* scroll range when a scrollbar drag starts */
+    float drag_span; /* scrollbar travel when a scrollbar drag starts */
     bool dragging;
 } Scroll;
 

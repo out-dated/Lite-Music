@@ -12,12 +12,21 @@
 #include "litemusic/innertube.h"
 #include "litemusic/json.h"
 #include "litemusic/util.h"
+#include "litemusic/win_compat.h"
 
 #define LM_SUGGEST_URL \
     "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&q="
 #define LM_SUGGEST_UA \
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " \
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+
+#define LM_SUGGEST_CACHE 32
+
+typedef struct lm_suggest_cache_entry {
+    char query[256];
+    lm_suggest_result result;
+    uint64_t stamp;
+} lm_suggest_cache_entry;
 
 struct lm_suggest {
     pthread_t thread;
@@ -29,9 +38,17 @@ struct lm_suggest {
     char query[256];
     uint64_t generation;
     int pending;
+    int fast; /* skip the debounce wait for this query */
 
     lm_suggest_result ready;
     int has_ready;
+
+    /* Recent answers by query text. Feed seeds repeat from round to round
+     * and typing back over a word is common, so a hit skips the network. */
+    lm_suggest_cache_entry cache[LM_SUGGEST_CACHE];
+    int cache_count;
+    int cache_next;
+    uint64_t cache_stamp;
 
     lm_http *http;
     lm_innertube *client;
@@ -60,6 +77,85 @@ void lm_suggest_result_free(lm_suggest_result *result)
     lm_queue_free(&result->tracks);
     memset(result, 0, sizeof(*result));
     lm_queue_init(&result->tracks);
+}
+
+/* Deep copy a result. The copy owns its own query strings and tracks. */
+static int result_copy(lm_suggest_result *out, const lm_suggest_result *src)
+{
+    size_t i;
+
+    lm_suggest_result_init(out);
+    (void)snprintf(out->query, sizeof(out->query), "%s", src->query);
+    out->generation = src->generation;
+    if (src->query_count > 0) {
+        out->queries = calloc(src->query_count, sizeof(*out->queries));
+        if (out->queries == NULL) {
+            return -1;
+        }
+        for (i = 0; i < src->query_count; i++) {
+            if (lm_str_replace(&out->queries[i], src->queries[i]) != 0) {
+                lm_suggest_result_free(out);
+                return -1;
+            }
+            out->query_count++;
+        }
+    }
+    for (i = 0; i < src->tracks.count; i++) {
+        if (lm_queue_push_copy(&out->tracks, &src->tracks.items[i]) != 0) {
+            lm_suggest_result_free(out);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Caller holds suggest->lock. */
+static void cache_store(lm_suggest *suggest, const lm_suggest_result *result)
+{
+    lm_suggest_cache_entry *entry = NULL;
+    int i;
+
+    if (result->query[0] == '\0') {
+        return;
+    }
+    for (i = 0; i < suggest->cache_count; i++) {
+        if (strcmp(suggest->cache[i].query, result->query) == 0) {
+            entry = &suggest->cache[i];
+            break;
+        }
+    }
+    if (entry == NULL) {
+        if (suggest->cache_count < LM_SUGGEST_CACHE) {
+            entry = &suggest->cache[suggest->cache_count++];
+        } else {
+            entry = &suggest->cache[suggest->cache_next];
+            suggest->cache_next =
+                (suggest->cache_next + 1) % LM_SUGGEST_CACHE;
+        }
+    } else {
+        lm_suggest_result_free(&entry->result);
+    }
+    (void)snprintf(entry->query, sizeof(entry->query), "%s", result->query);
+    if (result_copy(&entry->result, result) != 0) {
+        entry->query[0] = '\0';
+        return;
+    }
+    entry->stamp = ++suggest->cache_stamp;
+}
+
+/* Caller holds suggest->lock. */
+static lm_suggest_cache_entry *cache_find(lm_suggest *suggest,
+                                          const char *query)
+{
+    int i;
+
+    for (i = 0; i < suggest->cache_count; i++) {
+        if (suggest->cache[i].query[0] != '\0' &&
+            strcmp(suggest->cache[i].query, query) == 0) {
+            return &suggest->cache[i];
+        }
+    }
+    return NULL;
 }
 
 static int append_char(char *buf, size_t size, size_t *used, char c)
@@ -234,7 +330,7 @@ static void fetch_tracks(lm_suggest *suggest, const char *query,
 /* Wait for the debounce window. Returns the query to fetch, or an empty
  * string when a newer query replaced it or the worker stops. */
 static void wait_for_query(lm_suggest *suggest, char *query, size_t size,
-                           uint64_t *generation, int *stop)
+                           uint64_t *generation, int *fast, int *stop)
 {
     while (!suggest->stop && !suggest->pending) {
         pthread_cond_wait(&suggest->wake, &suggest->lock);
@@ -245,7 +341,11 @@ static void wait_for_query(lm_suggest *suggest, char *query, size_t size,
     }
     (void)snprintf(query, size, "%s", suggest->query);
     *generation = suggest->generation;
+    *fast = suggest->fast;
     suggest->pending = 0;
+    if (*fast) {
+        return;
+    }
 
     {
         struct timespec deadline;
@@ -263,7 +363,11 @@ static void wait_for_query(lm_suggest *suggest, char *query, size_t size,
             if (suggest->pending) {
                 (void)snprintf(query, size, "%s", suggest->query);
                 *generation = suggest->generation;
+                *fast = suggest->fast;
                 suggest->pending = 0;
+                if (*fast) {
+                    break;
+                }
                 clock_gettime(CLOCK_REALTIME, &deadline);
                 deadline.tv_nsec +=
                     (long)suggest->debounce_ms * 1000000L;
@@ -277,18 +381,34 @@ static void wait_for_query(lm_suggest *suggest, char *query, size_t size,
     }
 }
 
+typedef struct query_job {
+    lm_suggest *suggest;
+    const char *query;
+    lm_suggest_result *result;
+} query_job;
+
+static void *queries_thread(void *arg)
+{
+    query_job *job = arg;
+
+    fetch_queries(job->suggest, job->query, job->result);
+    return NULL;
+}
+
 static void *suggest_thread(void *arg)
 {
     lm_suggest *suggest = arg;
     char query[256];
     uint64_t generation;
+    int fast;
     int stop;
 
     pthread_mutex_lock(&suggest->lock);
     for (;;) {
         lm_suggest_result result;
 
-        wait_for_query(suggest, query, sizeof(query), &generation, &stop);
+        wait_for_query(suggest, query, sizeof(query), &generation, &fast,
+                       &stop);
         if (stop) {
             break;
         }
@@ -298,11 +418,25 @@ static void *suggest_thread(void *arg)
         (void)snprintf(result.query, sizeof(result.query), "%s", query);
         result.generation = generation;
         if (query[0] != '\0') {
-            fetch_queries(suggest, query, &result);
-            fetch_tracks(suggest, query, &result);
+            /* Related queries use the plain HTTP session and tracks use the
+             * InnerTube client, so both requests run side by side. One round
+             * trip then costs one wait, not two. */
+            pthread_t qt;
+            query_job qj;
+            qj.suggest = suggest;
+            qj.query = query;
+            qj.result = &result;
+            if (pthread_create(&qt, NULL, queries_thread, &qj) == 0) {
+                fetch_tracks(suggest, query, &result);
+                (void)pthread_join(qt, NULL);
+            } else {
+                fetch_queries(suggest, query, &result);
+                fetch_tracks(suggest, query, &result);
+            }
         }
 
         pthread_mutex_lock(&suggest->lock);
+        cache_store(suggest, &result);
         if (generation == suggest->generation) {
             lm_suggest_result_free(&suggest->ready);
             suggest->ready = result;
@@ -385,6 +519,14 @@ void lm_suggest_set_debounce(lm_suggest *suggest, int milliseconds)
 
 void lm_suggest_query(lm_suggest *suggest, const char *query)
 {
+    lm_suggest_query_ex(suggest, query, 0);
+}
+
+void lm_suggest_query_ex(lm_suggest *suggest, const char *query, int fast)
+{
+    lm_suggest_cache_entry *hit;
+    lm_suggest_result copy;
+
     if (suggest == NULL) {
         return;
     }
@@ -392,6 +534,20 @@ void lm_suggest_query(lm_suggest *suggest, const char *query)
     (void)snprintf(suggest->query, sizeof(suggest->query), "%s",
                    query != NULL ? query : "");
     suggest->generation++;
+    suggest->fast = fast ? 1 : 0;
+    /* A recent answer is returned at once, without touching the network. */
+    hit = suggest->query[0] != '\0'
+              ? cache_find(suggest, suggest->query)
+              : NULL;
+    if (hit != NULL && result_copy(&copy, &hit->result) == 0) {
+        suggest->pending = 0;
+        copy.generation = suggest->generation;
+        lm_suggest_result_free(&suggest->ready);
+        suggest->ready = copy;
+        suggest->has_ready = 1;
+        pthread_mutex_unlock(&suggest->lock);
+        return;
+    }
     suggest->pending = 1;
     pthread_cond_signal(&suggest->wake);
     pthread_mutex_unlock(&suggest->lock);
@@ -427,6 +583,9 @@ void lm_suggest_close(lm_suggest *suggest)
     pthread_mutex_unlock(&suggest->lock);
     (void)pthread_join(suggest->thread, NULL);
     lm_suggest_result_free(&suggest->ready);
+    for (int i = 0; i < suggest->cache_count; i++) {
+        lm_suggest_result_free(&suggest->cache[i].result);
+    }
     lm_innertube_close(suggest->client);
     lm_http_close(suggest->http);
     pthread_mutex_destroy(&suggest->lock);

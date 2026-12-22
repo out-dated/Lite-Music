@@ -1,5 +1,7 @@
 #include "views.h"
 
+#include "file_dialog.h"
+#include "litemusic/os_paths.h"
 #include "theme.h"
 
 #include <math.h>
@@ -10,7 +12,7 @@
 static void card(App *a, LRect r)
 {
     gfx_shadow(a->g, r, 16.0f, 14.0f, 3.0f, col_alpha(TH.shadow, TH.shadow.a * 0.55f));
-    gfx_rect(a->g, r, 16.0f, col_alpha(TH.panel, 0.58f));
+    gfx_rect(a->g, r, 16.0f, theme_fill(TH.panel, 0.58f));
     gfx_border(a->g, r, 16.0f, 1.0f, TH.stroke);
 }
 
@@ -33,6 +35,32 @@ static void label_value(Ctx *c, LRect r, const char *label, const char *value,
               TH.text_mute, 2, value);
 }
 
+static void trim_copy(char *dst, size_t size, const char *src)
+{
+    size_t len;
+
+    if (size == 0) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
+        src++;
+    }
+    len = strlen(src);
+    while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' ||
+                       src[len - 1] == '\r' || src[len - 1] == '\n')) {
+        len--;
+    }
+    if (len >= size) {
+        len = size - 1;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
 static void eq_column(Ctx *c, LRect r, float time, bool playing)
 {
     int i;
@@ -52,11 +80,12 @@ void view_settings(App *a)
     LRect c = a->content;
     Model *m = &a->model;
     Scroll *s = &a->scroll[PAGE_SETTINGS];
-    LRect view = rect(c.x, c.y + 92.0f, c.w, c.h - 92.0f);
+    LRect view = rect(c.x, c.y + 162.0f, c.w, c.h - 162.0f);
     float left_w = minf(640.0f, c.w - 300.0f);
     float y;
     float content_h;
     float pad = 24.0f;
+    float sound_top_gap = 0.0f;
     bool narrow = c.w < 760.0f;
     bool changed = false;
     bool vol_changed = false;
@@ -73,8 +102,8 @@ void view_settings(App *a)
         a->dsp_dirty = false;
     }
 
-    content_h = 1700.0f;
-    ui_scroll_begin(&a->ctx, 6000, view, s, content_h);
+    content_h = 0.0f;
+    ui_scroll_begin(&a->ctx, 6000, view, s, 0.0f);
     y = view.y - s->y + 8.0f;
 
     /* ---- Appearance: glass palettes ---------------------------------- */
@@ -90,7 +119,7 @@ void view_settings(App *a)
         card_title(&a->ctx, rect(block.x + pad, block.y + 20.0f,
                                  block.w - pad * 2.0f, 44.0f),
                    "Appearance",
-                   "Tinted glass palettes. Changes blend in smoothly.");
+                   "Tinted glass palettes. Glass shows the blurred wallpaper through.");
         for (i = 0; i < theme_count(); i++) {
             int r = i / cols;
             int cidx = i % cols;
@@ -102,7 +131,11 @@ void view_settings(App *a)
             Col swatch = col_hex(0x121826, 1.0f);
             Col textc = col_hex(0xF4F7FF, 1.0f);
             const char *name = theme_name(i);
-            if (strcmp(name, "White Frost") == 0 ||
+            bool glass_sw = strcmp(name, "Glass") == 0;
+            if (glass_sw) {
+                swatch = col_hex(0x141B30, 1.0f);
+                textc = col_hex(0xF4F7FF, 1.0f);
+            } else if (strcmp(name, "White Frost") == 0 ||
                 strcmp(name, "Glacier") == 0 ||
                 strcmp(name, "Paper") == 0) {
                 swatch = col_hex(0xF2F6FC, 1.0f);
@@ -120,7 +153,20 @@ void view_settings(App *a)
                 swatch = col_hex(0x0C0C10, 1.0f);
                 textc = col_hex(0xF8F8FA, 1.0f);
             }
-            gfx_rect(a->g, sw, 12.0f, swatch);
+            if (glass_sw) {
+                /* Mini wallpaper wash behind a clear glass card. */
+                gfx_rect(a->g, sw, 12.0f, swatch);
+                gfx_rect4(a->g, rect(sw.x + 2.0f, sw.y + 2.0f,
+                                     sw.w - 4.0f, sw.h - 4.0f),
+                          10.0f, 10.0f, 10.0f, 10.0f,
+                          col_hex(0x6C7FC0, 0.45f));
+                gfx_rect4(a->g, rect(sw.x + 2.0f, sw.y + 2.0f,
+                                     (sw.w - 4.0f) * 0.55f, sw.h - 4.0f),
+                          10.0f, 0.0f, 0.0f, 10.0f,
+                          col_hex(0xC86AA8, 0.28f));
+            } else {
+                gfx_rect(a->g, sw, 12.0f, swatch);
+            }
             gfx_border(a->g, sw, 12.0f, on ? 2.0f : 1.0f,
                        on ? TH.accent_border
                           : col_mix(TH.stroke, TH.stroke_hi, h));
@@ -146,18 +192,179 @@ void view_settings(App *a)
         y += block.h + 18.0f;
     }
 
+    /* ---- Background photo ------------------------------------------ */
+    {
+        Background *bg = &a->bg;
+        LRect block = rect(c.x, y, left_w, 286.0f);
+        float px = block.x + pad;
+        float py = block.y + 82.0f;
+        LRect preview = rect(px, py, 144.0f, 100.0f);
+        float rx = px + 164.0f;
+        float rw = block.w - pad * 2.0f - 164.0f;
+        char value[32];
+        float v;
+
+        card(a, block);
+        card_title(&a->ctx, rect(block.x + pad, block.y + 20.0f,
+                                 block.w - pad * 2.0f, 44.0f),
+                   "Background",
+                   "Built-in light or dark image, your own photo, or off. Blur 0 is sharp.");
+        if (bg->tex != 0 && bg->width > 0 && bg->height > 0) {
+            float ta = (float)bg->width / (float)bg->height;
+            float ra = preview.w / preview.h;
+            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+            if (ta > ra) {
+                float f = ra / ta;
+                u0 = (1.0f - f) * 0.5f;
+                u1 = 1.0f - u0;
+            } else {
+                float f = ta / ra;
+                v0 = (1.0f - f) * 0.5f;
+                v1 = 1.0f - v0;
+            }
+            gfx_rect(a->g, preview, 12.0f, TH.panel_hi);
+            gfx_image_uv(a->g, bg->tex, preview, 12.0f, true, v2(u0, v0),
+                         v2(u1, v1), col_rgba(255.0f, 255.0f, 255.0f, 1.0f));
+            gfx_border(a->g, preview, 12.0f, 1.0f, col_alpha(TH.text, 0.14f));
+        } else {
+            gfx_rect(a->g, preview, 12.0f, col_alpha(TH.panel_hi, 0.7f));
+            icon_draw(a->g, &a->icons, ICO_FOLDER,
+                      rect(preview.x + 54.0f, preview.y + 32.0f, 36.0f,
+                           36.0f),
+                      TH.text_faint);
+            font_text(a->g, a->font,
+                      rect(preview.x, preview.y + 72.0f, preview.w, 16.0f),
+                      10.5f, TH.text_faint, 1, "No image yet");
+            gfx_border(a->g, preview, 12.0f, 1.0f, TH.stroke);
+        }
+
+        if (bg->tex != 0) {
+            char shortname[80];
+            if (bg->mode == BG_MODE_AUTO) {
+                snprintf(shortname, sizeof(shortname), "Auto: %s", bg->name);
+            } else {
+                snprintf(shortname, sizeof(shortname), "%s", bg->name);
+            }
+            font_text_weight(a->g, a->font, rect(rx, block.y + 80.0f, rw, 20.0f),
+                             12.5f, TH.text, 0, shortname, 0.1f);
+        } else {
+            font_text(a->g, a->font, rect(rx, block.y + 80.0f, rw, 20.0f),
+                      12.5f, TH.text_mute, 0, "Uses the cover glass and theme");
+        }
+        if (ui_button(&a->ctx, 6520,
+                      rect(rx, block.y + 106.0f, 150.0f, 34.0f),
+                      "Choose image\u2026", ICO_FOLDER, BTN_SOFT, true)) {
+            char picked[1200];
+            if (lm_pick_image(picked, sizeof(picked))) {
+                if (background_set_image(bg, picked)) {
+                    background_save(bg);
+                    app_toast(a, "Background updated");
+                } else {
+                    app_toast(a, "Could not read that image");
+                }
+            }
+        }
+        if (ui_button(&a->ctx, 6521,
+                      rect(rx + 160.0f, block.y + 106.0f, 98.0f, 34.0f),
+                      "Remove", ICO_TRASH, BTN_GHOST, bg->tex != 0)) {
+            background_remove(bg);
+            background_save(bg);
+            app_toast(a, "Background removed");
+        }
+        {
+            static const char *preset_label[3] = {"Auto", "Light", "Dark"};
+            static const int preset_mode[3] = {BG_MODE_AUTO, BG_MODE_LIGHT,
+                                               BG_MODE_DARK};
+            int pi;
+            for (pi = 0; pi < 3; pi++) {
+                bool on = bg->mode == preset_mode[pi];
+                if (ui_button(&a->ctx, 6524 + pi,
+                              rect(rx + (float)pi * 90.0f, block.y + 150.0f,
+                                   82.0f, 32.0f),
+                              preset_label[pi], ICO_NONE,
+                              on ? BTN_ACCENT : BTN_SOFT, true)) {
+                    background_set_mode(bg, preset_mode[pi]);
+                    /* The light image pairs with a light theme and the dark
+                     * image with a dark theme, so text stays readable. */
+                    if (preset_mode[pi] == BG_MODE_LIGHT &&
+                        !theme_is_light()) {
+                        theme_set(1);
+                    } else if (preset_mode[pi] == BG_MODE_DARK &&
+                               theme_is_light()) {
+                        theme_set(0);
+                    }
+                    background_save(bg);
+                    app_toast(a, preset_label[pi]);
+                }
+            }
+        }
+
+        snprintf(value, sizeof(value), "%d%%", (int)(bg->blur * 100.0f + 0.5f));
+        font_text(a->g, a->font,
+                  rect(rx, block.y + 202.0f, 52.0f, 22.0f), 12.0f,
+                  TH.text_dim, 0, "Blur");
+        v = bg->blur * 100.0f;
+        if (ui_slider(&a->ctx, 6522,
+                      rect(rx + 56.0f, block.y + 205.0f, rw - 116.0f, 16.0f),
+                      &v, 0.0f, 100.0f, TH.accent)) {
+            bg->blur = v / 100.0f;
+            bg->dirty = true;
+        }
+        font_text(a->g, a->font,
+                  rect(rx + rw - 48.0f, block.y + 202.0f, 48.0f, 22.0f),
+                  11.5f, TH.text_mute, 2, value);
+
+        snprintf(value, sizeof(value), "%d%%", (int)(bg->dim * 100.0f + 0.5f));
+        font_text(a->g, a->font,
+                  rect(rx, block.y + 240.0f, 52.0f, 22.0f), 12.0f,
+                  TH.text_dim, 0, "Dim");
+        v = bg->dim * 100.0f;
+        if (ui_slider(&a->ctx, 6523,
+                      rect(rx + 56.0f, block.y + 243.0f, rw - 116.0f, 16.0f),
+                      &v, 0.0f, 80.0f, TH.accent)) {
+            bg->dim = v / 100.0f;
+            bg->dirty = true;
+        }
+        font_text(a->g, a->font,
+                  rect(rx + rw - 48.0f, block.y + 240.0f, 48.0f, 22.0f),
+                  11.5f, TH.text_mute, 2, value);
+        y += block.h + 18.0f;
+    }
+    sound_top_gap = y - (view.y - s->y);
+
     /* ---- Sound ---------------------------------------------------- */
     {
-        LRect block = rect(c.x, y, left_w, 408.0f);
+        static const char *preset_names[4] = {"Flat", "Bass boost",
+                                               "Vocal clarity", "Night"};
+        static const double preset_bass[4] = {0.0, 5.0, -1.0, 2.0};
+        static const double preset_treble[4] = {0.0, 1.5, 3.0, -1.0};
+        static const double preset_gain[4] = {0.0, -1.0, 0.5, -4.0};
+        LRect block = rect(c.x, y, left_w, 460.0f);
+        int pi;
         card(a, block);
         card_title(&a->ctx, rect(block.x + pad, block.y + 20.0f,
                                  block.w - pad * 2.0f, 44.0f),
                    "Sound",
-                   "Adjustments apply to the running mpv filter chain.");
+                   "Presets and fine controls for the running mpv filter chain.");
+        for (pi = 0; pi < 4; pi++) {
+            LRect pb = rect(block.x + pad + (float)pi * 106.0f,
+                            block.y + 78.0f, 98.0f, 30.0f);
+            bool active = fabs(m->dsp.bass_db - preset_bass[pi]) < 0.05 &&
+                          fabs(m->dsp.treble_db - preset_treble[pi]) < 0.05 &&
+                          fabs(m->dsp.gain_db - preset_gain[pi]) < 0.05;
+            if (ui_button(&a->ctx, 6050 + pi, pb, preset_names[pi], ICO_NONE,
+                          active ? BTN_ACCENT : BTN_SOFT, true)) {
+                m->dsp.bass_db = preset_bass[pi];
+                m->dsp.treble_db = preset_treble[pi];
+                m->dsp.gain_db = preset_gain[pi];
+                model_dsp(m, &a->ipc);
+                app_toast(a, preset_names[pi]);
+            }
+        }
         {
             float rx = block.x + pad + 140.0f;
             float rw = block.w - pad * 2.0f - 204.0f;
-            float sy = block.y + 82.0f;
+            float sy = block.y + 128.0f;
             char value[32];
             float v;
 
@@ -315,13 +522,221 @@ void view_settings(App *a)
         y += block.h + 18.0f;
     }
 
+    /* ---- Discord Rich Presence ------------------------------------- */
+    {
+        LRect block = rect(c.x, y, left_w, 190.0f);
+        char id[64];
+        char status[160];
+        Col status_col = TH.text_dim;
+        bool on = m->discord_enabled;
+        bool toggle_changed = false;
+        bool send = false;
+        bool send_enabled = on;
+        float sy;
+        float field_w;
+
+        card(a, block);
+        card_title(&a->ctx, rect(block.x + pad, block.y + 20.0f,
+                                 block.w - pad * 2.0f, 44.0f),
+                   "Discord Rich Presence",
+                   "Show the song you play on your Discord profile.");
+        sy = block.y + 80.0f;
+        font_text(a->g, a->font,
+                  rect(block.x + pad, sy, block.w - pad * 2.0f - 64.0f,
+                       24.0f),
+                  12.5f, TH.text_dim, 0, "Share listening status");
+        if (ui_toggle(&a->ctx, 6022,
+                      rect(block.x + block.w - pad - 44.0f, sy + 2.0f,
+                           44.0f, 24.0f),
+                      &on)) {
+            toggle_changed = true;
+            send_enabled = on;
+        }
+
+        sy += 42.0f;
+        {
+            TextField *tf = &a->discord_id;
+            float btn_w = 82.0f;
+            bool was_focused;
+            bool enter;
+            bool apply_click;
+
+            if (!tf->focused && strcmp(tf->text, m->discord_client_id) != 0) {
+                lm_copy(tf->text, sizeof(tf->text), m->discord_client_id);
+                tf->len = (int)strlen(tf->text);
+                tf->caret = tf->len;
+                tf->scroll = 0.0f;
+            }
+            field_w = block.w - pad * 2.0f - btn_w - 10.0f;
+            was_focused = tf->focused;
+            enter = ui_textfield(&a->ctx, 6030,
+                                 rect(block.x + pad, sy, field_w, 38.0f), tf,
+                                 "Discord Application ID", ICO_NONE);
+            apply_click = ui_button(&a->ctx, 6023,
+                                    rect(block.x + pad + field_w + 10.0f, sy,
+                                         btn_w, 38.0f),
+                                    "Apply", ICO_NONE, BTN_SOFT, true);
+            if (enter || apply_click || (was_focused && !tf->focused)) {
+                send = true;
+            }
+            if (!toggle_changed) {
+                send_enabled = m->discord_enabled;
+            }
+            if (send || toggle_changed) {
+                trim_copy(id, sizeof(id), tf->text);
+                ipc_discord(&a->ipc, send_enabled, id);
+            }
+        }
+
+        sy += 50.0f;
+        if (!m->discord_enabled) {
+            (void)snprintf(status, sizeof(status), "Off");
+            status_col = TH.text_faint;
+        } else if (m->discord_client_id[0] == '\0') {
+            (void)snprintf(status, sizeof(status),
+                           "Paste your Discord Application ID, then press Apply.");
+            status_col = TH.text_dim;
+        } else if (m->discord_connected) {
+            (void)snprintf(status, sizeof(status), "Connected to Discord");
+            status_col = TH.ok;
+        } else {
+            (void)snprintf(status, sizeof(status),
+                           "Waiting for the Discord desktop app.");
+            status_col = TH.text_dim;
+        }
+        font_text(a->g, a->font,
+                  rect(block.x + pad, sy, block.w - pad * 2.0f, 18.0f),
+                  11.0f, status_col, 0, status);
+        y += block.h + 18.0f;
+    }
+
+    /* ---- Plugins --------------------------------------------------- */
+    {
+        Plugins *p = &a->plugins;
+        int errs = p->error_count < 3 ? p->error_count : 3;
+        float list_h = p->count == 0 ? 26.0f : 0.0f;
+        LRect block;
+        float block_h;
+        char dir[1024];
+        char data_dir[1024];
+        int i;
+        float sy;
+
+        for (i = 0; i < p->count; i++) {
+            int k;
+            list_h += 24.0f;
+            for (k = 0; k < p->button_count; k++) {
+                if (p->buttons[k].plugin == i) {
+                    list_h += 42.0f;
+                }
+            }
+        }
+        block_h = 114.0f + list_h + (float)errs * 18.0f;
+        block = rect(c.x, y, left_w, block_h);
+        lm_os_app_data(data_dir, sizeof(data_dir));
+        snprintf(dir, sizeof(dir), "%s/plugins", data_dir);
+        card(a, block);
+        card_title(&a->ctx,
+                   rect(block.x + pad, block.y + 20.0f, block.w - pad * 2.0f - 166.0f,
+                        44.0f),
+                   "Plugins",
+#ifdef _WIN32
+                   "Drop .dll files below. Each adds sidebar buttons and a panel.");
+#else
+                   "Drop .dylib files below. Each adds sidebar buttons and a panel.");
+#endif
+        if (ui_button(&a->ctx, 6060,
+                      rect(block.x + block.w - pad - 152.0f, block.y + 22.0f,
+                           152.0f, 34.0f),
+                      "Reload plugins", ICO_RADIO, BTN_SOFT, true)) {
+            plugins_reload(p, a);
+            app_toast(a, p->count > 0 ? "Plugins reloaded" : "Plugins reloaded: none loaded");
+        }
+        font_text(a->g, a->font,
+                  rect(block.x + pad, block.y + 76.0f, block.w - pad * 2.0f,
+                       18.0f),
+                  10.5f, TH.text_faint, 0, dir);
+        sy = block.y + 100.0f;
+        if (p->count == 0) {
+            font_text(a->g, a->font,
+                      rect(block.x + pad, sy, block.w - pad * 2.0f, 22.0f),
+                      12.0f, TH.text_dim, 0,
+                      errs == 0 ? "No plugins loaded yet. See README.md for the plugin API."
+                                : "No plugin loaded. Check the errors below.");
+            sy += 26.0f;
+        }
+        for (i = 0; i < p->count; i++) {
+            const LmPluginInfo *info = p->info[i];
+            char line[420];
+            int btns = 0;
+            int k;
+            for (k = 0; k < p->button_count; k++) {
+                if (p->buttons[k].plugin == i) {
+                    btns++;
+                }
+            }
+            snprintf(line, sizeof(line), "%s  v%s  ·  %s  ·  %d button%s",
+                     info->name, info->version != NULL ? info->version : "1.0",
+                     info->author != NULL ? info->author : "Unknown", btns,
+                     btns == 1 ? "" : "s");
+            gfx_rect(a->g, rect(block.x + pad, sy + 7.0f, 7.0f, 7.0f), 3.5f,
+                     TH.ok);
+            font_text_weight(a->g, a->font,
+                             rect(block.x + pad + 16.0f, sy,
+                                  block.w - pad * 2.0f - 16.0f, 22.0f),
+                             12.0f, TH.text_dim, 0, line, 0.08f);
+            sy += 24.0f;
+            for (k = 0; k < p->button_count; k++) {
+                const PluginButton *b = &p->buttons[k];
+                LRect row;
+                bool hot;
+                if (b->plugin != i) {
+                    continue;
+                }
+                row = rect(block.x + pad + 16.0f, sy,
+                           block.w - pad * 2.0f - 16.0f, 38.0f);
+                hot = ui_hot(&a->ui, row);
+                if (hot) {
+                    gfx_rect(a->g, row, 8.0f, col_alpha(TH.accent, 0.06f));
+                }
+                icon_draw(a->g, &a->icons, plugins_icon(b->icon),
+                          rect(row.x + 6.0f, row.y + 11.0f, 16.0f, 16.0f),
+                          TH.accent);
+                font_text_weight(a->g, a->font,
+                                 rect(row.x + 30.0f, row.y + 3.0f,
+                                      row.w - 118.0f, 18.0f),
+                                 12.0f, TH.text_dim, 0, b->label, 0.08f);
+                if (b->hint[0] != '\0') {
+                    font_text(a->g, a->font,
+                              rect(row.x + 30.0f, row.y + 20.0f,
+                                   row.w - 118.0f, 16.0f),
+                              10.5f, TH.text_faint, 0, b->hint);
+                }
+                if (ui_button(&a->ctx, 6070 + k,
+                              rect(row.x + row.w - 82.0f, row.y + 3.0f,
+                                   82.0f, 32.0f),
+                              "Open", ICO_NONE, BTN_SOFT, true)) {
+                    plugins_open_button(p, a, k);
+                }
+                sy += 42.0f;
+            }
+        }
+        for (i = 0; i < errs; i++) {
+            font_text(a->g, a->font,
+                      rect(block.x + pad, sy, block.w - pad * 2.0f, 18.0f),
+                      10.5f, TH.danger, 0, p->errors[i]);
+            sy += 18.0f;
+        }
+        y += block.h + 18.0f;
+    }
+
     /* ---- Storage --------------------------------------------------- */
     {
         LRect block = rect(c.x, y, left_w, 168.0f);
         char path[512];
-        const char *home = getenv("HOME");
-        snprintf(path, sizeof(path), "%s/Library/Caches/LiteMusic/covers",
-                 home != NULL ? home : "~");
+        char cache_dir[1024];
+        lm_os_cache(cache_dir, sizeof(cache_dir));
+        snprintf(path, sizeof(path), "%s/covers", cache_dir);
         card(a, block);
         card_title(&a->ctx, rect(block.x + pad, block.y + 20.0f,
                                  block.w - pad * 2.0f, 44.0f),
@@ -363,6 +778,19 @@ void view_settings(App *a)
     }
     content_h = y + s->y - view.y + 24.0f;
 
+    if (a->settings_scroll_sound) {
+        float target = sound_top_gap - 8.0f;
+        float max = content_h - view.h;
+        a->settings_scroll_sound = false;
+        if (target < 0.0f) {
+            target = 0.0f;
+        }
+        if (target > max) {
+            target = max > 0.0f ? max : 0.0f;
+        }
+        s->y = target;
+        s->target = target;
+    }
     ui_scroll_end(&a->ctx, view, s, content_h);
 
     /* ---- right rail ------------------------------------------------ */

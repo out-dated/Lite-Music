@@ -239,16 +239,17 @@ lm_status lm_player_engine_mpv_create(lm_player_engine **out,
         /* Start on the first audio packet, then keep a deep read-ahead so a
          * slow network never stalls the song mid-phrase. */
         {"cache", "yes"},
-        {"cache-pause", "no"},
+        /* Start on the first packets, but pause and refill if the network
+         * ever runs dry, instead of playing broken, choppy audio. */
+        {"cache-pause", "yes"},
         {"cache-pause-initial", "no"},
-        /* Keep a small buffer: start sound on the first packets and hold
-         * less memory on small machines. */
+        {"cache-pause-wait", "1"},
         {"cache-secs", "120"},
-        {"demuxer-readahead-secs", "15"},
-        {"demuxer-max-bytes", "48MiB"},
+        {"demuxer-readahead-secs", "20"},
+        {"demuxer-max-bytes", "64MiB"},
         {"demuxer-max-back-bytes", "8MiB"},
-        /* One second of decoded audio absorbs CPU spikes when other apps are
-         * busy, so the sound does not crackle or stall. */
+        /* One second of decoded audio rides out CPU spikes when other apps
+         * are busy, so the sound does not crackle or drop. */
         {"audio-buffer", "1.0"},
         {"cache-on-disk", "no"},
         {"audio-exclusive", "no"},

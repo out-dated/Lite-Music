@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lite Music — small, fast music player for macOS</title>
-<meta name="description" content="Lite Music is a small music player for macOS. Rust desktop UI, C server, libmpv audio, YouTube Music search and radio. 17 MB, no web view, no telemetry.">
+<title>Lite Music — small, fast music player for macOS and Windows</title>
+<meta name="description" content="Lite Music is a small music player. Native C GUI on GLFW and OpenGL 3.2, C server, libmpv audio, YouTube Music search and radio. No web view, no telemetry. macOS and Windows 7 to 11.">
 <meta name="theme-color" content="#111214">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23a8d08d'/%3E%3Cpath d='M12 9v11a3 3 0 1 1-2-2.8V12l10-2v9a3 3 0 1 1-2-2.8V9z' fill='%2314180f'/%3E%3C/svg%3E">
 <style>
@@ -76,7 +76,7 @@
 
   main { padding: 64px 0 8px; }
   h1 { font-size: clamp(2rem, 4.6vw, 3.1rem); line-height: 1.12; letter-spacing: -0.025em; margin: 0 0 18px; font-weight: 680; }
-  .lead { color: var(--muted); font-size: 1.1rem; max-width: 60ch; margin: 0 0 28px; }
+  .lead { color: var(--muted); font-size: 1.1rem; max-width: 62ch; margin: 0 0 28px; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
   .note { color: var(--faint); font-size: 0.85rem; margin: 14px 0 0; }
   .facts-inline { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 22px; padding: 0; list-style: none; color: var(--muted); font-size: 0.9rem; }
@@ -121,8 +121,9 @@
   .download { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 30px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
   .download .text { flex: 1 1 320px; }
   .download h2 { margin-bottom: 4px; }
-  .download p { margin: 0; color: var(--muted); font-size: 0.93rem; }
+  .download p { margin: 0 0 8px; color: var(--muted); font-size: 0.93rem; }
   .download .meta { color: var(--faint); font-size: 0.82rem; margin-top: 10px; }
+  .download .buttons { display: flex; flex-direction: column; gap: 10px; }
 
   footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--faint); font-size: 0.85rem; display: flex; gap: 18px; flex-wrap: wrap; justify-content: space-between; }
   footer a { color: var(--muted); text-decoration: none; }
@@ -140,76 +141,78 @@
       Lite Music
     </a>
     <nav aria-label="Main">
+      <a href="#new">New</a>
       <a href="#features">Features</a>
       <a href="#how">How it works</a>
       <a href="#facts">Facts</a>
       <a href="#build">Build</a>
       <a href="https://github.com/out-dated/Lite-Music" target="_blank" rel="noopener">GitHub</a>
     </nav>
-    <a class="btn primary small" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl>Download</a>
+    <a class="btn primary small" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="mac">Download</a>
   </div>
 </header>
 
 <main class="wrap">
 
-  <h1>A small, fast music player<br>for macOS.</h1>
+  <h1>A small, fast music player<br>for macOS and Windows.</h1>
   <p class="lead">
-    Rust desktop UI, C server, libmpv audio. Search and play YouTube Music, keep a
-    listening feed, play a local folder, and save tracks as MP3. No Electron, no web view.
+    One native window in C17 on GLFW and OpenGL 3.2. One C server for YouTube
+    Music search, streams and libmpv audio. No Electron, no web view, no telemetry.
   </p>
 
   <div class="actions">
-    <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl>Download for macOS</a>
+    <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="mac">Download for macOS</a>
+    <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="win">Download for Windows</a>
     <a class="btn" href="https://github.com/out-dated/Lite-Music" target="_blank" rel="noopener">View source</a>
   </div>
-  <p class="note" data-dl-note>Current release 0.5.0 · 8 MB zip · Intel and Apple Silicon via Rosetta</p>
+  <p class="note" data-dl-note>Current release 0.6.0 · macOS 12+ and Windows 7 SP1 to 11 · 64-bit</p>
 
   <ul class="facts-inline">
-    <li>17 MB app</li>
-    <li>macOS 12 or newer</li>
-    <li>x86_64 build</li>
+    <li>Native C GUI</li>
+    <li>OpenGL 3.2</li>
+    <li>Glass theme</li>
     <li>No telemetry</li>
     <li>MIT licensed code</li>
   </ul>
 
   <figure>
-    <img src="screenshot.jpg" width="1400" height="915" alt="Lite Music window: now playing panel with cover art and controls, a For You row from listening history, a recently played row, and the player bar.">
-    <figcaption>Lite Music 0.5.0 with the Graphite theme. Feed row, history search and queue.</figcaption>
+    <img src="screenshot-cgui.jpg" width="1180" height="780" alt="Lite Music native C window with the Glass theme: sidebar, a now playing card for MAHABHARAT PHONK, a Recommended For You row with cover art, and the player bar.">
+    <figcaption>Lite Music 0.6.0, native C GUI with the Glass theme. Blurred wallpaper, now playing card, feed and player bar.</figcaption>
   </figure>
 
   <section id="new">
-    <h2>What is new in 0.5.0</h2>
-    <p class="sub">The release adds the parts that were missing and removes work from the audio thread.</p>
+    <h2>What is new in 0.6.0</h2>
+    <p class="sub">A new window for both systems. The Rust GUI is replaced by a native C app.</p>
     <div class="grid">
       <article class="card">
-        <span class="tag">Feed</span>
-        <h3>For You from your listening</h3>
-        <p>The app builds suggestions from the tracks you played and keeps the answer in a local cache. No account, no profile.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Local</span>
-        <h3>Play a folder from this Mac</h3>
-        <p>Pick any folder in Settings. The app scans the audio files and plays them through the same queue and player as online tracks.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Export</span>
-        <h3>Downloads become MP3</h3>
-        <p>If ffmpeg is installed, the app asks it to write MP3. If it is not, the app keeps the file that the site returns.</p>
+        <span class="tag">GUI</span>
+        <h3>New native C GUI</h3>
+        <p>The window is now C17 on GLFW and OpenGL 3.2. One process, one draw loop, no web view and no Rust runtime. It starts fast and draws each frame in a few milliseconds.</p>
       </article>
       <article class="card">
         <span class="tag">Look</span>
-        <h3>Nine themes and readable Settings</h3>
-        <p>Obsidian, Graphite, Paper, Ember, Forest, White Frost, Frost Night, Glacier and Noir, with a light and dark pair for each.</p>
+        <h3>Glass theme</h3>
+        <p>A blurred wallpaper sits behind your own covers and panels. Pick a light or dark background image in Settings. The blur is made once, so it costs nothing per frame.</p>
+      </article>
+      <article class="card">
+        <span class="tag">Windows</span>
+        <h3>Windows 7 to Windows 11</h3>
+        <p>Same GUI, same themes and same server on 64-bit Windows. The installer sets up the app, the server and libmpv. A portable zip is also on the release page.</p>
+      </article>
+      <article class="card">
+        <span class="tag">Themes</span>
+        <h3>Nine themes</h3>
+        <p>Crystal, White Frost, Glacier, Paper, Ember, Forest, Graphite, Noir and Glass, with a light and dark pair for each.</p>
+      </article>
+      <article class="card">
+        <span class="tag">Control</span>
+        <h3>Command palette and plugins</h3>
+        <p>Press Cmd+K (Ctrl+K on Windows) to play, skip, shuffle, change theme or set a sleep timer. Plugins add sidebar buttons and their own panels.</p>
       </article>
       <article class="card">
         <span class="tag">Speed</span>
-        <h3>Less work each frame</h3>
-        <p>The window no longer blurs the whole screen every frame. Audio buffers and cache are larger, and history writes when it changes.</p>
-      </article>
-      <article class="card">
-        <span class="tag">Fix</span>
-        <h3>Header clears the traffic lights</h3>
-        <p>The window hides the system title and moves its own header below the close and zoom buttons.</p>
+        <h3>Less work per frame</h3>
+        <p>Covers are decoded off the main thread and cached. The feed keeps its scroll position when new rows load. Session state is saved only when it changes.</p>
       </article>
     </div>
   </section>
@@ -219,12 +222,20 @@
     <p class="sub">Everything in the player, listed plainly.</p>
     <div class="grid">
       <article class="card">
+        <h3>Home feed</h3>
+        <p>A now playing card, a Recommended For You row and Recently Played. Mood chips (Chill, Focus, Workout, Party, Late night) start a new row.</p>
+      </article>
+      <article class="card">
         <h3>Search</h3>
         <p>Live suggestions and track results from YouTube Music over InnerTube. Arrow keys move, Enter plays.</p>
       </article>
       <article class="card">
         <h3>Radio queue</h3>
         <p>Each track starts a radio queue. Next and Prev wrap around, and the end of a track moves on.</p>
+      </article>
+      <article class="card">
+        <h3>Library</h3>
+        <p>Liked Songs, Recently Played, Playlists and a local folder. Local files play in the same queue as online tracks.</p>
       </article>
       <article class="card">
         <h3>DSP</h3>
@@ -236,30 +247,38 @@
       </article>
       <article class="card">
         <h3>Cache</h3>
-        <p>Saved audio lives in <span class="mono">~/.cache/litemusic/audio</span> and plays again without a new download.</p>
+        <p>Saved audio lives in the local cache folder and plays again without a new download. Downloads become MP3 when ffmpeg is installed.</p>
       </article>
       <article class="card">
         <h3>Session memory</h3>
         <p>The queue, the current track and the position survive a quit and start again in the same place.</p>
       </article>
       <article class="card">
-        <h3>Keyboard</h3>
-        <p>Space toggles play and pause. Arrow keys seek. Search takes focus with the usual shortcut.</p>
+        <h3>Keyboard and media keys</h3>
+        <p>Space toggles play and pause. Arrow keys seek. F7, F8 and F9 are previous, play/pause and next.</p>
       </article>
       <article class="card">
         <h3>Privacy</h3>
-        <p>No analytics, no crash upload, no auto-update. Settings, history and feed stay in <span class="mono">~/.config/litemusic</span>.</p>
+        <p>No analytics, no crash upload, no auto-update. Settings, history and feed are plain JSON files in your user folder.</p>
+      </article>
+      <article class="card">
+        <h3>Discord Rich Presence</h3>
+        <p>Optional. Shows the current song, artist and progress in the Discord desktop app on macOS.</p>
+      </article>
+      <article class="card">
+        <h3>Plugins</h3>
+        <p>Studio Pack and Focus Timer ship with the app. Each adds a sidebar button and a panel drawn with the host controls.</p>
       </article>
     </div>
   </section>
 
   <section id="how">
     <h2>How it works</h2>
-    <p class="sub">Two processes on one machine, linked by JSON lines on a local socket.</p>
+    <p class="sub">Two C programs on one machine, linked by JSON lines on a local socket.</p>
     <div class="split">
       <div>
         <ol class="steps">
-          <li><strong>Window.</strong> Rust with egui and eframe draws the window on the GPU through Metal.</li>
+          <li><strong>Window.</strong> C17 with GLFW and OpenGL 3.2 draws the window on the GPU.</li>
           <li><strong>Server.</strong> A C program listens on <span class="mono">127.0.0.1:52023</span>. It searches InnerTube, resolves stream URLs and runs yt-dlp for downloads.</li>
           <li><strong>Audio.</strong> The server drives libmpv and sends state back to the window.</li>
           <li><strong>Disk.</strong> Config, history and feed are plain JSON files that you can read and edit.</li>
@@ -278,19 +297,19 @@
 
   <section id="facts">
     <h2>Facts</h2>
-    <p class="sub">Measured on the build in this release.</p>
+    <p class="sub">Details of the build in this release.</p>
     <div class="card" style="padding: 6px 18px;">
       <table>
         <tbody>
-          <tr><th>Version</th><td>0.5.0</td></tr>
-          <tr><th>Download size</th><td>7.5 MB zip, 17 MB after install</td></tr>
-          <tr><th>UI</th><td>Rust, egui and eframe, Metal renderer</td></tr>
+          <tr><th>Version</th><td>0.6.0</td></tr>
+          <tr><th>UI</th><td>C17, GLFW and OpenGL 3.2. One native window, no web view.</td></tr>
           <tr><th>Server</th><td>C17, libcurl, yyjson, CMake build</td></tr>
           <tr><th>Audio</th><td>libmpv, soundtrack-only build</td></tr>
           <tr><th>Source of music</th><td>YouTube Music over InnerTube</td></tr>
-          <tr><th>Platform</th><td>macOS 12 or newer. This build is x86_64. On Apple Silicon it runs through Rosetta.</td></tr>
+          <tr><th>macOS</th><td>macOS 12 or newer. x86_64 build; runs on Apple Silicon through Rosetta.</td></tr>
+          <tr><th>Windows</th><td>Windows 7 SP1, 8.1, 10 and 11, 64-bit. Installer or portable zip.</td></tr>
           <tr><th>Network</th><td>Outbound only for search and streams. The server binds to the loopback address.</td></tr>
-          <tr><th>Tests</th><td>8 C test programs, all passing</td></tr>
+          <tr><th>Tests</th><td>8 C test programs on macOS, all passing</td></tr>
           <tr><th>Licence</th><td>MIT for the app code, LGPL-2.1 for the bundled libmpv</td></tr>
         </tbody>
       </table>
@@ -301,28 +320,38 @@
     <div class="download">
       <div class="text">
         <h2>Download Lite Music</h2>
-        <p>Unzip the file, move <span class="mono">LiteMusic.app</span> to Applications, then right-click it and choose Open on the first run. The build is unsigned, so Gatekeeper asks once.</p>
-        <p class="meta" data-dl-meta>Release 0.5.0 · macOS 12+ · x86_64</p>
+        <p><strong>macOS:</strong> unzip the file, move <span class="mono">LiteMusic-C.app</span> to Applications, then right-click it and choose Open on the first run. The build is unsigned, so Gatekeeper asks once.</p>
+        <p><strong>Windows:</strong> run the setup file and follow the steps. Or unzip the portable file and start <span class="mono">litemusic-c.exe</span>. Windows 7 needs Service Pack 1.</p>
+        <p class="meta" data-dl-meta>Release 0.6.0 · macOS .app.zip and Windows Setup .exe · 64-bit</p>
       </div>
-      <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl>Download the latest release</a>
+      <div class="buttons">
+        <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="mac">Download for macOS</a>
+        <a class="btn primary" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="win">Download for Windows</a>
+        <a class="btn" href="https://github.com/out-dated/Lite-Music/releases/latest" data-dl="win-portable">Windows portable zip</a>
+        <a class="btn" href="https://github.com/out-dated/Lite-Music/releases/latest" target="_blank" rel="noopener">All releases</a>
+      </div>
     </div>
   </section>
 
   <section id="build">
     <h2>Build from source</h2>
-    <p class="sub">Needs Rust 1.75 or newer, Xcode command line tools and CMake 3.16 or newer.</p>
+    <p class="sub">Needs a C17 compiler, CMake 3.16 or newer and libcurl headers. On macOS, Xcode command line tools give all of these.</p>
     <pre><code>git clone https://github.com/out-dated/Lite-Music.git
 cd Lite-Music
 
+# server and native C GUI for macOS
 cmake -S . -B build
-cmake --build build -j8
+cmake --build build --target litemusic-server -j8
+sh scripts/build-c-gui.sh
+sh scripts/make-c-app.sh</code></pre>
+    <p class="sub">For Windows, use an MSYS2 MinGW-w64 shell. Put the curl and libmpv development files in <span class="mono">deps/windows/</span>, then run:</p>
+    <pre><code>sh scripts/build-windows.sh
 
-cd gui
-cargo build --release
-
-# run
-./target/release/litemusic-gui</code></pre>
+# optional: cross-compile from macOS or Linux with zig
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw-zig.cmake
+cmake --build build-win --target litemusic-c litemusic-server -j4</code></pre>
     <p class="sub" style="margin-bottom:0">
+      The installer is made with Inno Setup from <span class="mono">packaging/win/litemusic.iss</span>.
       yt-dlp is optional and only needed for downloads. ffmpeg is optional and only needed to turn
       downloads into MP3. The app checks for both at run time.
     </p>
@@ -331,7 +360,7 @@ cargo build --release
 </main>
 
 <footer class="wrap">
-  <span>Lite Music 0.5.0 · MIT · libmpv under LGPL-2.1</span>
+  <span>Lite Music 0.6.0 · MIT · libmpv under LGPL-2.1</span>
   <span>
     <a href="https://github.com/out-dated/Lite-Music" target="_blank" rel="noopener">Repository</a> ·
     <a href="https://github.com/out-dated/Lite-Music/releases" target="_blank" rel="noopener">Releases</a> ·
@@ -340,7 +369,8 @@ cargo build --release
 </footer>
 
 <script>
-  // Point every download button at the newest release asset, and show its size.
+  // Point each download button at the newest release asset for its system,
+  // and show the sizes in the note under the main buttons.
   (async function () {
     try {
       const res = await fetch('https://api.github.com/repos/out-dated/Lite-Music/releases/latest', {
@@ -349,23 +379,38 @@ cargo build --release
       if (!res.ok) return;
       const release = await res.json();
       const assets = release.assets || [];
-      const asset = assets.find(a => /\.app\.zip$/i.test(a.name))
-        || assets.find(a => /\.zip$/i.test(a.name));
-      if (!asset) return;
+      const mac = assets.find(a => /\.app\.zip$/i.test(a.name))
+        || assets.find(a => /\.zip$/i.test(a.name) && !/windows/i.test(a.name));
+      const win = assets.find(a => /windows-setup\.exe$/i.test(a.name))
+        || assets.find(a => /\.exe$/i.test(a.name));
+      const winPortable = assets.find(a => /windows-portable\.zip$/i.test(a.name));
 
-      document.querySelectorAll('[data-dl]').forEach(el => {
-        el.href = asset.browser_download_url;
+      document.querySelectorAll('[data-dl="mac"]').forEach(el => {
+        if (mac) el.href = mac.browser_download_url;
+      });
+      document.querySelectorAll('[data-dl="win"]').forEach(el => {
+        if (win) el.href = win.browser_download_url;
+      });
+      document.querySelectorAll('[data-dl="win-portable"]').forEach(el => {
+        if (winPortable) el.href = winPortable.browser_download_url;
       });
 
       const version = release.tag_name.replace(/^v/, '');
-      const mb = (asset.size / 1024 / 1024).toFixed(0);
+      const mb = a => (a.size / 1024 / 1024).toFixed(1);
+      const parts = [`Current release ${version}`];
+      if (mac) parts.push(`macOS ${mb(mac)} MB zip`);
+      if (win) parts.push(`Windows ${mb(win)} MB installer`);
       const note = document.querySelector('[data-dl-note]');
-      if (note) note.textContent = `Current release ${version} · ${mb} MB zip · Intel and Apple Silicon via Rosetta`;
+      if (note) note.textContent = parts.join(' · ');
+
+      const metaParts = [`Release ${version}`];
+      if (mac) metaParts.push(mac.name);
+      if (win) metaParts.push(win.name);
       const meta = document.querySelector('[data-dl-meta]');
-      if (meta) meta.textContent = `Release ${version} · ${asset.name} · ${mb} MB · macOS 12+ · x86_64`;
-      document.querySelectorAll('[data-dl]').forEach(el => {
-        if (el.classList.contains('small')) el.textContent = `Download ${version}`;
-      });
+      if (meta) meta.textContent = metaParts.join(' · ');
+
+      const top = document.querySelector('header [data-dl]');
+      if (top) top.textContent = `Download ${version}`;
     } catch (e) {
       // Keep the /releases/latest links.
     }

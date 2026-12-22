@@ -86,6 +86,11 @@ typedef enum {
     ICO_PLUS,
     ICO_SEARCH_OFF,
     ICO_DISC,
+    ICO_SHUFFLE,
+    ICO_REPEAT,
+    ICO_USER,
+    ICO_PLAYLIST,
+    ICO_BELL,
     ICO_COUNT
 } Ico;
 

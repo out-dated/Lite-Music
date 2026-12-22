@@ -1,0 +1,131 @@
+name: Build Windows installer
+
+# Builds the native C GUI (litemusic-c.exe) and the server for Windows,
+# then packs them into an Inno Setup installer (Windows 7 SP1 - Windows 11).
+# On a v* tag the installer and the portable zip go to the GitHub release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            git
+            make
+            curl
+            unzip
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-make
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-7zip
+
+      - name: Download Windows dependencies
+        run: |
+          set -e
+          mkdir -p deps/windows
+          curl -fsSL -o deps/curl.zip \
+            https://curl.se/windows/dl-8.24.0_4/curl-8.24.0_4-win64-mingw.zip
+          unzip -q -o deps/curl.zip -d deps/curl-tmp
+          mkdir -p deps/windows/curl
+          cp -r deps/curl-tmp/curl-*/include deps/windows/curl/
+          cp -r deps/curl-tmp/curl-*/lib deps/windows/curl/
+          cp -r deps/curl-tmp/curl-*/bin deps/windows/curl/
+          # libmpv 2: the 2024-04-29 build is the last one that runs on Windows 7.
+          curl -fsSL -o deps/mpv.7z \
+            https://github.com/eko5624/mpv-win64/releases/download/2024-04-29/git-libmpv.7z
+          rm -rf deps/mpv-tmp && mkdir -p deps/mpv-tmp
+          7z x -y -odeps/mpv-tmp deps/mpv.7z > /dev/null
+          mkdir -p deps/windows/mpv
+          cp -r deps/mpv-tmp/libmpv/include deps/windows/mpv/
+          cp deps/mpv-tmp/libmpv/libmpv-2.dll deps/windows/mpv/
+          cp deps/mpv-tmp/libmpv/libmpv.dll.a deps/windows/mpv/
+          ls -la deps/windows/mpv deps/windows/curl
+
+      - name: Build C GUI and server
+        run: |
+          set -e
+          sh scripts/build-windows.sh
+          ls -la dist/LiteMusic-C-win64 dist/LiteMusic-C-win64/resources
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Make installer and portable zip
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.6.0" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$tag" "packaging\win\litemusic.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Compress-Archive -Path "dist\LiteMusic-C-win64" -DestinationPath "dist\LiteMusic-$tag-Windows-Portable.zip" -Force
+          Get-ChildItem dist\*Windows* | Format-Table Name, Length
+
+      - name: Smoke test the GUI (screenshot mode, Mesa software OpenGL)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          # GitHub runners have no GPU OpenGL 3.2 driver. Mesa llvmpipe is
+          # copied next to the exe for this test only.
+          $mesaUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z"
+          curl.exe -fsSL -o dist\mesa.7z $mesaUrl
+          7z x -y -odist\mesa dist\mesa.7z > $null
+          $test = "dist\smoke"
+          Remove-Item -Recurse -Force $test -ErrorAction SilentlyContinue
+          Copy-Item -Recurse "dist\LiteMusic-C-win64" $test
+          Copy-Item "dist\mesa\x64\opengl32.dll" "$test\opengl32.dll"
+          if (Test-Path "dist\mesa\x64\libgallium_wgl.dll") { Copy-Item "dist\mesa\x64\libgallium_wgl.dll" "$test\" }
+          if (Test-Path "dist\mesa\x64\libglapi.dll") { Copy-Item "dist\mesa\x64\libglapi.dll" "$test\" }
+          $env:LM_DEMO = "1"
+          $env:LM_PAGE = "home"
+          $env:LM_SHOT = "$pwd\dist\win-home.png"
+          $env:LM_SHOT_DELAY = "3"
+          $env:APPDATA = "$pwd\dist\winhome\AppData\Roaming"
+          $env:LOCALAPPDATA = "$pwd\dist\winhome\AppData\Local"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+          $p = Start-Process -FilePath "$test\litemusic-c.exe" -WorkingDirectory "$test" -PassThru -RedirectStandardError "dist\win-run.log"
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "app did not exit in 60 s" }
+          Get-Content "dist\win-run.log"
+          if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
+          Get-Item "dist\win-home.png" | Format-Table Name, Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiteMusic-Windows
+          path: |
+            dist/*Windows*.exe
+            dist/*Windows*.zip
+            dist/win-home.png
+            dist/win-run.log
+          if-no-files-found: warning
+
+      - name: Publish release assets
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*Windows*.exe
+            dist/*Windows*.zip
+            dist/win-home.png
+          fail_on_unmatched_files: false

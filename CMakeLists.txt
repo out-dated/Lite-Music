@@ -5,7 +5,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
 endif()
 
-project(LiteMusic VERSION 0.5.0 LANGUAGES C)
+project(LiteMusic VERSION 0.6.0 LANGUAGES C)
 
 if(APPLE)
     enable_language(OBJC)
@@ -42,6 +42,7 @@ add_library(litemusic_core STATIC
     src/core/player_state.c
     src/core/innertube_config.c
     src/core/dsp.c
+    src/core/os_paths.c
 )
 target_include_directories(litemusic_core PUBLIC include)
 target_link_libraries(litemusic_core PUBLIC Threads::Threads m)
@@ -80,6 +81,7 @@ add_library(litemusic_net STATIC
     src/net/ytdlp.c
     src/net/search_suggest.c
     src/net/lyrics.c
+    src/net/discord_rpc.c
 )
 target_include_directories(litemusic_net PUBLIC include)
 target_link_libraries(litemusic_net PUBLIC litemusic_core yyjson CURL::libcurl)
@@ -119,9 +121,24 @@ if(NOT LITEMUSIC_MPV_INCLUDE_DIR AND
     set(LITEMUSIC_MPV_INCLUDE_DIR
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/include")
 endif()
+# Windows: the DLL that must sit next to litemusic-server.exe.
+set(LITEMUSIC_MPV_DLL "" CACHE FILEPATH
+    "Full path to libmpv-2.dll (Windows)")
 
 find_package(PkgConfig QUIET)
-if(LITEMUSIC_ENABLE_MPV AND LITEMUSIC_MPV_LIBRARY AND LITEMUSIC_MPV_INCLUDE_DIR)
+if(WIN32 AND LITEMUSIC_ENABLE_MPV AND LITEMUSIC_MPV_LIBRARY AND LITEMUSIC_MPV_INCLUDE_DIR)
+    add_library(mpv_external SHARED IMPORTED)
+    if(NOT LITEMUSIC_MPV_DLL)
+        get_filename_component(_mpv_dir "${LITEMUSIC_MPV_LIBRARY}" DIRECTORY)
+        set(LITEMUSIC_MPV_DLL "${_mpv_dir}/libmpv-2.dll")
+    endif()
+    set_target_properties(mpv_external PROPERTIES
+        IMPORTED_LOCATION "${LITEMUSIC_MPV_DLL}"
+        IMPORTED_IMPLIB "${LITEMUSIC_MPV_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${LITEMUSIC_MPV_INCLUDE_DIR}")
+    set(MPV_TARGET mpv_external)
+    set(MPV_VERSION "external ${LITEMUSIC_MPV_LIBRARY}")
+elseif(LITEMUSIC_ENABLE_MPV AND LITEMUSIC_MPV_LIBRARY AND LITEMUSIC_MPV_INCLUDE_DIR)
     add_library(mpv_external SHARED IMPORTED)
     set_target_properties(mpv_external PROPERTIES
         IMPORTED_LOCATION "${LITEMUSIC_MPV_LIBRARY}"
@@ -183,6 +200,12 @@ add_executable(litemusic-daemon src/desktop/daemon.c)
 target_link_libraries(litemusic-daemon PRIVATE litemusic_audio litemusic_player)
 target_compile_options(litemusic-daemon PRIVATE ${LITEMUSIC_WARNINGS})
 
+if(WIN32)
+    target_link_libraries(litemusic_net PUBLIC ws2_32)
+    target_link_libraries(litemusic-server PRIVATE ws2_32)
+    target_link_libraries(litemusic-daemon PRIVATE ws2_32)
+endif()
+
 # ---------------------------------------------------------------------------
 # litemusic-ui: ncurses terminal player. Built when curses is available; it
 # needs the mpv backend to make sound and reports that at run time otherwise.
@@ -208,15 +231,91 @@ else()
     message(STATUS "Lite-Music: ncurses not found, UI disabled")
 endif()
 
-if(LITEMUSIC_BUILD_TESTS)
+if(LITEMUSIC_BUILD_TESTS AND NOT WIN32)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# litemusic-c: the native C GUI (GLFW + OpenGL 3.2) for Windows.
+# macOS builds this target with scripts/build-c-gui.sh.
+# ---------------------------------------------------------------------------
+if(WIN32)
+    set(THIRDPARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+    set(CGUI_SOURCES
+        src/cgui/main.c
+        src/cgui/app.h
+        src/cgui/background.c
+        src/cgui/font.c
+        src/cgui/gfx.c
+        src/cgui/icons.c
+        src/cgui/ipc.c
+        src/cgui/model.c
+        src/cgui/plugins.c
+        src/cgui/theme.c
+        src/cgui/thumbs.c
+        src/cgui/ui.c
+        src/cgui/util.c
+        src/cgui/view_common.c
+        src/cgui/view_home.c
+        src/cgui/view_library.c
+        src/cgui/view_palette.c
+        src/cgui/view_player.c
+        src/cgui/view_plugin_panel.c
+        src/cgui/view_queue.c
+        src/cgui/view_search.c
+        src/cgui/view_settings.c
+        src/cgui/view_shell.c
+        src/cgui/platform_win.c
+        src/cgui/img.c
+        src/core/os_paths.c
+        ${THIRDPARTY}/yyjson/yyjson.c
+    )
+    add_executable(litemusic-c WIN32 ${CGUI_SOURCES})
+    target_include_directories(litemusic-c PRIVATE
+        include
+        ${THIRDPARTY}
+        ${THIRDPARTY}/yyjson
+        ${THIRDPARTY}/stb
+        src/cgui
+    )
+    target_compile_definitions(litemusic-c PRIVATE
+        _WIN32_WINNT=0x0601 WINVER=0x0601
+        UNICODE _UNICODE
+        GLFW_INCLUDE_NONE
+    )
+    target_link_libraries(litemusic-c PRIVATE
+        glfw
+        CURL::libcurl
+        opengl32 gdi32 user32 shell32 ole32 uuid comdlg32 dwmapi winmm ws2_32
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    if(MPV_TARGET)
+        target_link_libraries(litemusic-c PRIVATE ${MPV_TARGET})
+    endif()
+    # The window uses the Windows GUI subsystem, so main() is still main().
+    target_link_options(litemusic-c PRIVATE -static
+        -Wl,--subsystem,windows)
+    target_link_options(litemusic-server PRIVATE -static)
+    if(NOT LM_ZIG_CROSS)
+        # Icon and version info in the .exe (windres on MSYS2).
+        enable_language(RC)
+        target_sources(litemusic-c PRIVATE packaging/win/litemusic.rc)
+        set_source_files_properties(packaging/win/litemusic.rc PROPERTIES
+            COMPILE_FLAGS "-I${CMAKE_CURRENT_SOURCE_DIR}/packaging/win")
+    endif()
+    set_target_properties(litemusic-c PROPERTIES OUTPUT_NAME "litemusic-c")
 endif()
 
 # ---------------------------------------------------------------------------
 # litemusic-gui: native C GUI using GLFW + Nuklear (immediate mode).
 # ---------------------------------------------------------------------------
 option(LITEMUSIC_ENABLE_GUI "Build the native C GUI (GLFW + Nuklear)" ON)
+if(WIN32)
+    # The old Nuklear GUI is not part of the Windows build; litemusic-c is.
+    set(LITEMUSIC_ENABLE_GUI OFF CACHE BOOL
+        "Build the native C GUI (GLFW + Nuklear)" FORCE)
+endif()
 
 if(LITEMUSIC_ENABLE_GUI)
     # Nuklear single-header

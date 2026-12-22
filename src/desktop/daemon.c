@@ -16,19 +16,15 @@
  * Lifetime: stop and join the tick thread, free the engine, destroy the
  * player, then close the resolver and clients. This mirrors player.h.
  */
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -36,8 +32,69 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+typedef SOCKET daemon_sock;
+#define DAEMON_BAD_SOCK INVALID_SOCKET
+#define daemon_close closesocket
+#define daemon_shutdown(fd) shutdown((fd), SD_BOTH)
+#else
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+typedef int daemon_sock;
+#define DAEMON_BAD_SOCK (-1)
+#define daemon_close close
+#define daemon_shutdown(fd) shutdown((fd), SHUT_RDWR)
+#endif
+
+#ifdef _WIN32
+static void lm_win_clock_gettime(int kind, struct timespec *ts)
+{
+    if (kind == CLOCK_MONOTONIC) {
+        LARGE_INTEGER f;
+        LARGE_INTEGER c;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&c);
+        ts->tv_sec = (time_t)(c.QuadPart / f.QuadPart);
+        ts->tv_nsec = (long)(((c.QuadPart % f.QuadPart) * 1000000000LL) /
+                             f.QuadPart);
+    } else {
+        FILETIME ft;
+        ULARGE_INTEGER u;
+        GetSystemTimeAsFileTime(&ft);
+        u.LowPart = ft.dwLowDateTime;
+        u.HighPart = ft.dwHighDateTime;
+        /* 100 ns ticks since 1601-01-01 -> split into seconds and nanos. */
+        u.QuadPart -= 116444736000000000ULL;
+        ts->tv_sec = (time_t)(u.QuadPart / 10000000ULL);
+        ts->tv_nsec = (long)((u.QuadPart % 10000000ULL) * 100ULL);
+    }
+}
+#define clock_gettime(kind, ts) lm_win_clock_gettime((kind), (ts))
+#endif
+
+#include "litemusic/os_paths.h"
+
+#include "litemusic/discord_rpc.h"
 #include "litemusic/dsp.h"
 #include "litemusic/innertube.h"
 #include "litemusic/innertube_config.h"
@@ -103,6 +160,9 @@ typedef struct daemon {
     pthread_mutex_t out_lock;
     pthread_mutex_t state_lock;
     pthread_mutex_t prefetch_lock;
+    pthread_mutex_t worker_lock; /* guards detached background workers */
+    pthread_cond_t worker_cond;
+    int workers;
     char prefetching_id[2][64]; /* two neighbours resolve side by side */
     char prefetch_want[16][64]; /* extra ids queued behind them */
     int prefetch_want_count;
@@ -138,7 +198,26 @@ typedef struct daemon {
     size_t last_index;
     size_t last_count;
     int have_last;
+
+    /* Discord Rich Presence. The worker thread owns the IPC socket; this
+     * struct keeps the saved settings and the last activity sent. */
+    lm_discord_rpc *discord;
+    pthread_mutex_t discord_lock;
+    int discord_enabled;
+    char discord_client_id[64];
+    char discord_path[1024];
+    int discord_connected_last;
+    int discord_shown_active;
+    int discord_shown_playing;
+    int64_t discord_shown_pos_ms;
+    int64_t discord_shown_mono_ms;
+    int64_t discord_shown_duration_ms;
+    char discord_shown_video[64];
+    char discord_shown_details[160];
+    char discord_shown_state[160];
 } daemon;
+
+static void discord_sync(daemon *d, int force);
 
 /* ------------------------------------------------------------------ */
 /* JSON output helpers                                                 */
@@ -282,6 +361,29 @@ static void emit_dsp(daemon *d)
                   "\"pitch_semitones\":%d}",
                   d->dsp.bass_db, d->dsp.treble_db, d->dsp.gain_db,
                   d->dsp.normalize, d->dsp.speed, d->dsp.pitch_semitones);
+    out_end(d);
+}
+
+static void emit_discord(daemon *d)
+{
+    int enabled;
+    int connected;
+    char client_id[64];
+
+    pthread_mutex_lock(&d->discord_lock);
+    enabled = d->discord_enabled;
+    (void)snprintf(client_id, sizeof(client_id), "%s",
+                   d->discord_client_id);
+    connected = d->discord != NULL && lm_discord_rpc_is_connected(d->discord);
+    pthread_mutex_unlock(&d->discord_lock);
+
+    out_begin(d);
+    (void)fprintf(stdout,
+                  "{\"event\":\"discord\",\"enabled\":%s,"
+                  "\"connected\":%s,\"client_id\":",
+                  enabled ? "true" : "false", connected ? "true" : "false");
+    write_json_string(stdout, client_id);
+    (void)fputc('}', stdout);
     out_end(d);
 }
 
@@ -479,6 +581,26 @@ static void lyrics_save_cache(const char *path, const lm_lyrics *lyrics)
     (void)fclose(fp);
 }
 
+/* Detached worker threads register here, so shutdown can wait for them
+ * before it frees the clients and resolvers they use. */
+static void worker_begin(daemon *d)
+{
+    pthread_mutex_lock(&d->worker_lock);
+    d->workers++;
+    pthread_mutex_unlock(&d->worker_lock);
+}
+
+static void worker_end(daemon *d)
+{
+    pthread_mutex_lock(&d->worker_lock);
+    d->workers--;
+    if (d->workers <= 0) {
+        d->workers = 0;
+        pthread_cond_broadcast(&d->worker_cond);
+    }
+    pthread_mutex_unlock(&d->worker_lock);
+}
+
 typedef struct lyrics_job {
     daemon *d;
     char video_id[64];
@@ -509,6 +631,7 @@ static void *lyrics_main(void *arg)
         emit_lyrics(job->d, job->video_id, NULL);
     }
     lm_lyrics_free(&lyrics);
+    worker_end(job->d);
     free(job);
     return NULL;
 }
@@ -539,7 +662,9 @@ static void handle_lyrics(daemon *d, yyjson_val *root, int64_t id,
     (void)snprintf(job->album, sizeof(job->album), "%s",
                    lm_json_get_str(root, "album", ""));
     job->duration_ms = lm_json_get_i64(root, "duration_ms", 0);
+    worker_begin(d);
     if (pthread_create(&thread, NULL, lyrics_main, job) != 0) {
+        worker_end(d);
         free(job);
         emit_error(d, id, has_id, "lyrics_failed",
                    "cannot start the lyrics thread", NULL);
@@ -796,6 +921,7 @@ static void *radio_fetch_main(void *arg)
     } else {
         lm_queue_free(&radio);
     }
+    worker_end(job->d);
     free(job);
     return NULL;
 }
@@ -987,10 +1113,12 @@ static void start_track(daemon *d, int64_t id, int has_id, lm_track *track,
             (void)snprintf(rjob->video_id, sizeof(rjob->video_id), "%s",
                            track->video_id);
             pthread_t radio_thread;
+            worker_begin(d);
             if (pthread_create(&radio_thread, NULL, radio_fetch_main, rjob) ==
                 0) {
                 (void)pthread_detach(radio_thread);
             } else {
+                worker_end(d);
                 free(rjob);
             }
         }
@@ -1199,15 +1327,21 @@ static void *download_main(void *arg)
     char message[1600];
     char err[LM_ERR_BUF] = "";
     char *path = NULL;
-    const char *home = getenv("HOME");
+    char home[1024];
 
-    if (home == NULL || home[0] == '\0') {
+    lm_os_home(home, sizeof(home));
+    if (home[0] == '\0' || strcmp(home, ".") == 0) {
         emit_status(job->d, "Download failed: HOME is not set");
+        worker_end(job->d);
         free(job);
         return NULL;
     }
+#ifdef _WIN32
     (void)snprintf(dir, sizeof(dir), "%s/Music/Lite Music", home);
-    (void)mkdir(dir, 0755);
+#else
+    (void)snprintf(dir, sizeof(dir), "%s/Music/Lite Music", home);
+#endif
+    lm_os_mkdirs(dir);
     if (lm_ytdlp_download_audio(job->video_id, dir, job->d->cookies_path,
                                 &path, err) == LM_OK) {
         const char *name = strrchr(path, '/');
@@ -1231,6 +1365,7 @@ static void *download_main(void *arg)
                        err[0] != '\0' ? err : "unknown error");
         emit_status(job->d, message);
     }
+    worker_end(job->d);
     free(job);
     return NULL;
 }
@@ -1263,7 +1398,9 @@ static void handle_download(daemon *d, yyjson_val *root, int64_t id,
     (void)snprintf(job->video_id, sizeof(job->video_id), "%s",
                    track.video_id);
     emit_status(d, "Download started. Playback keeps streaming.");
+    worker_begin(d);
     if (pthread_create(&thread, NULL, download_main, job) != 0) {
+        worker_end(d);
         free(job);
         emit_error(d, id, has_id, "download_failed",
                    "cannot start the download thread", NULL);
@@ -1309,6 +1446,320 @@ static void handle_dsp(daemon *d, yyjson_val *root, int64_t id, int has_id)
         emit_status(d, "Audio applied, but the profile was not saved");
     }
     emit_dsp(d);
+}
+
+static void discord_trim_copy(char *dst, size_t size, const char *src)
+{
+    size_t len;
+
+    if (dst == NULL || size == 0) {
+        return;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
+        src++;
+    }
+    len = strlen(src);
+    while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' ||
+                       src[len - 1] == '\r' || src[len - 1] == '\n')) {
+        len--;
+    }
+    if (len >= size) {
+        len = size - 1;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static void discord_load_config(daemon *d)
+{
+    int enabled = 1;
+    char id[64] = "";
+    FILE *file = fopen(d->discord_path, "rb");
+
+    if (file != NULL) {
+        char buffer[4096];
+        size_t size = fread(buffer, 1, sizeof(buffer) - 1, file);
+        yyjson_doc *doc;
+
+        (void)fclose(file);
+        buffer[size] = '\0';
+        doc = yyjson_read(buffer, size, 0);
+        if (doc != NULL) {
+            yyjson_val *root = yyjson_doc_get_root(doc);
+            if (yyjson_is_obj(root)) {
+                yyjson_val *v = yyjson_obj_get(root, "enabled");
+                if (v != NULL && yyjson_is_bool(v)) {
+                    enabled = yyjson_get_bool(v) ? 1 : 0;
+                }
+                v = yyjson_obj_get(root, "client_id");
+                if (v != NULL && yyjson_is_str(v)) {
+                    discord_trim_copy(id, sizeof(id), yyjson_get_str(v));
+                }
+            }
+            yyjson_doc_free(doc);
+        }
+    }
+    {
+        const char *env = getenv("LITEMUSIC_DISCORD_CLIENT_ID");
+        if (env != NULL && env[0] != '\0') {
+            discord_trim_copy(id, sizeof(id), env);
+        }
+        env = getenv("LITEMUSIC_DISCORD");
+        if (env != NULL) {
+            if (strcmp(env, "0") == 0) {
+                enabled = 0;
+            } else if (strcmp(env, "1") == 0) {
+                enabled = 1;
+            }
+        }
+    }
+    d->discord_enabled = enabled;
+    (void)snprintf(d->discord_client_id, sizeof(d->discord_client_id), "%s",
+                   id);
+}
+
+static void discord_save_config(const daemon *d, int enabled,
+                                const char *client_id)
+{
+    yyjson_mut_doc *doc;
+    yyjson_mut_val *root;
+    char *json;
+    FILE *file;
+
+    if (d->discord_path[0] == '\0') {
+        return;
+    }
+    doc = yyjson_mut_doc_new(NULL);
+    if (doc == NULL) {
+        return;
+    }
+    root = yyjson_mut_obj(doc);
+    if (root == NULL) {
+        yyjson_mut_doc_free(doc);
+        return;
+    }
+    yyjson_mut_doc_set_root(doc, root);
+    (void)yyjson_mut_obj_add_bool(doc, root, "enabled", enabled != 0);
+    (void)yyjson_mut_obj_add_strcpy(doc, root, "client_id",
+                                    client_id != NULL ? client_id : "");
+    json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, NULL);
+    yyjson_mut_doc_free(doc);
+    if (json == NULL) {
+        return;
+    }
+    file = fopen(d->discord_path, "wb");
+    if (file != NULL) {
+        (void)fputs(json, file);
+        (void)fclose(file);
+    }
+    free(json);
+}
+
+static void handle_discord(daemon *d, yyjson_val *root)
+{
+    int enabled;
+    char id[64];
+    yyjson_val *value;
+
+    pthread_mutex_lock(&d->discord_lock);
+    enabled = d->discord_enabled;
+    (void)snprintf(id, sizeof(id), "%s", d->discord_client_id);
+    pthread_mutex_unlock(&d->discord_lock);
+
+    value = yyjson_obj_get(root, "enabled");
+    if (value != NULL && yyjson_is_bool(value)) {
+        enabled = yyjson_get_bool(value) ? 1 : 0;
+    }
+    value = yyjson_obj_get(root, "client_id");
+    if (value != NULL && yyjson_is_str(value)) {
+        discord_trim_copy(id, sizeof(id), yyjson_get_str(value));
+    }
+
+    pthread_mutex_lock(&d->discord_lock);
+    d->discord_enabled = enabled;
+    (void)snprintf(d->discord_client_id, sizeof(d->discord_client_id), "%s",
+                   id);
+    d->discord_shown_active = 0;
+    pthread_mutex_unlock(&d->discord_lock);
+
+    discord_save_config(d, enabled, id);
+    if (d->discord != NULL) {
+        if (!enabled || id[0] == '\0') {
+            lm_discord_rpc_set_activity(d->discord, NULL);
+        }
+        lm_discord_rpc_configure(d->discord, enabled, id);
+    }
+    emit_discord(d);
+}
+
+static int64_t discord_mono_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+static int64_t discord_wall_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+static void discord_clamp(char *dst, size_t dst_size, const char *src,
+                          size_t max_bytes)
+{
+    size_t max = max_bytes;
+    size_t n;
+
+    if (dst_size == 0) {
+        return;
+    }
+    if (max > dst_size - 1) {
+        max = dst_size - 1;
+    }
+    if (src == NULL) {
+        src = "";
+    }
+    n = strlen(src);
+    if (n > max) {
+        n = max;
+        while (n > 0 && ((unsigned char)src[n] & 0xC0u) == 0x80u) {
+            n--;
+        }
+    }
+    if (n > 0) {
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+    if (n == 1 && dst_size >= 3) {
+        dst[1] = ' ';
+        dst[2] = '\0';
+    }
+}
+
+static void discord_sync(daemon *d, int force)
+{
+    lm_player_state state;
+    size_t index = 0;
+    char err[LM_ERR_BUF] = "";
+    char details[160];
+    char artist[160];
+    char state_text[180];
+    const char *title;
+    const char *artists;
+    int active;
+    int playing;
+    int changed;
+    int64_t now_mono;
+
+    if (d->discord == NULL) {
+        return;
+    }
+    if (!d->discord_enabled || d->discord_client_id[0] == '\0') {
+        lm_discord_rpc_set_activity(d->discord, NULL);
+        d->discord_shown_active = 0;
+        return;
+    }
+    lm_player_state_init(&state);
+    if (lm_player_snapshot(d->player, &state, &index, NULL, err) != LM_OK) {
+        return;
+    }
+    active = state.current_track.video_id != NULL &&
+             (state.status == LM_PLAYBACK_PLAYING ||
+              state.status == LM_PLAYBACK_PAUSED);
+    if (!active) {
+        if (d->discord_shown_active || force) {
+            lm_discord_rpc_set_activity(d->discord, NULL);
+        }
+        d->discord_shown_active = 0;
+        lm_player_state_free(&state);
+        return;
+    }
+    playing = state.status == LM_PLAYBACK_PLAYING;
+    title = state.current_track.title != NULL ? state.current_track.title : "";
+    artists =
+        state.current_track.artists != NULL ? state.current_track.artists : "";
+    discord_clamp(details, sizeof(details),
+                  title[0] != '\0' ? title : "Unknown title", 128);
+    if (details[0] == '\0') {
+        (void)snprintf(details, sizeof(details), "Unknown title");
+    }
+    discord_clamp(artist, sizeof(artist),
+                  artists[0] != '\0' ? artists : "Unknown artist",
+                  playing ? 128 : 100);
+    if (artist[0] == '\0') {
+        (void)snprintf(artist, sizeof(artist), "Unknown artist");
+    }
+    if (playing) {
+        (void)snprintf(state_text, sizeof(state_text), "%s", artist);
+    } else {
+        (void)snprintf(state_text, sizeof(state_text), "%s - Paused", artist);
+    }
+    now_mono = discord_mono_ms();
+    changed = force || !d->discord_shown_active ||
+              d->discord_shown_playing != playing ||
+              d->discord_shown_duration_ms != state.duration_ms ||
+              strcmp(d->discord_shown_video,
+                     state.current_track.video_id) != 0 ||
+              strcmp(d->discord_shown_details, details) != 0 ||
+              strcmp(d->discord_shown_state, state_text) != 0;
+    if (!changed) {
+        int64_t drift = state.position_ms - d->discord_shown_pos_ms;
+        if (playing) {
+            drift = state.position_ms -
+                    (d->discord_shown_pos_ms +
+                     (now_mono - d->discord_shown_mono_ms));
+        }
+        if (drift < 0) {
+            drift = -drift;
+        }
+        if (drift > (playing ? 1500 : 1000)) {
+            changed = 1;
+        }
+    }
+    if (changed) {
+        lm_discord_activity activity;
+
+        memset(&activity, 0, sizeof(activity));
+        activity.details = details;
+        activity.state = state_text;
+        activity.listening = 1;
+        if (playing) {
+            int64_t position = state.position_ms;
+            if (state.duration_ms > 0 && position > state.duration_ms) {
+                position = state.duration_ms;
+            }
+            if (position < 0) {
+                position = 0;
+            }
+            activity.start_ms = discord_wall_ms() - position;
+            activity.end_ms = state.duration_ms > 0
+                                  ? activity.start_ms + state.duration_ms
+                                  : 0;
+            activity.has_timestamps = 1;
+        }
+        lm_discord_rpc_set_activity(d->discord, &activity);
+        d->discord_shown_active = 1;
+        d->discord_shown_playing = playing;
+        d->discord_shown_pos_ms = state.position_ms;
+        d->discord_shown_mono_ms = now_mono;
+        d->discord_shown_duration_ms = state.duration_ms;
+        (void)snprintf(d->discord_shown_video,
+                       sizeof(d->discord_shown_video), "%s",
+                       state.current_track.video_id);
+        (void)snprintf(d->discord_shown_details,
+                       sizeof(d->discord_shown_details), "%s", details);
+        (void)snprintf(d->discord_shown_state,
+                       sizeof(d->discord_shown_state), "%s", state_text);
+    }
+    lm_player_state_free(&state);
 }
 
 static size_t current_queue_index(const daemon *d)
@@ -1375,6 +1826,7 @@ static void *prefetch_main(void *arg)
             prefetch_spawn(job->d, next);
         }
     }
+    worker_end(job->d);
     free(job);
     return NULL;
 }
@@ -1395,7 +1847,9 @@ static void prefetch_spawn_slot(daemon *d, int slot, const char *video_id)
     job->d = d;
     job->slot = slot;
     (void)snprintf(job->video_id, sizeof(job->video_id), "%s", video_id);
+    worker_begin(d);
     if (pthread_create(&thread, NULL, prefetch_main, job) != 0) {
+        worker_end(d);
         free(job);
         (void)pthread_mutex_lock(&d->prefetch_lock);
         d->prefetching_id[slot][0] = '\0';
@@ -1510,7 +1964,9 @@ static void handle_command(daemon *d, yyjson_val *root)
         handle_search(d, root, id, has_id);
     } else if (strcmp(cmd, "suggest") == 0) {
         if (d->suggest != NULL) {
-            lm_suggest_query(d->suggest, lm_json_get_str(root, "query", ""));
+            /* Feed seeds are complete queries: skip the typing debounce. */
+            lm_suggest_query_ex(d->suggest, lm_json_get_str(root, "query", ""),
+                                lm_json_get_bool(root, "fast", false) ? 1 : 0);
         }
     } else if (strcmp(cmd, "play") == 0) {
         handle_play(d, root, id, has_id);
@@ -1600,10 +2056,13 @@ static void handle_command(daemon *d, yyjson_val *root)
         emit_snapshot(d, 1);
     } else if (strcmp(cmd, "dsp") == 0) {
         handle_dsp(d, root, id, has_id);
+    } else if (strcmp(cmd, "discord") == 0) {
+        handle_discord(d, root);
     } else if (strcmp(cmd, "state") == 0) {
         emit_snapshot(d, 1);
         emit_queue(d);
         emit_dsp(d);
+        emit_discord(d);
     } else if (strcmp(cmd, "quit") == 0) {
         atomic_store(&d->stop, 1);
     } else {
@@ -1617,12 +2076,16 @@ static void handle_command(daemon *d, yyjson_val *root)
 
 static void sleep_ms(long milliseconds)
 {
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
     struct timespec delay;
 
     delay.tv_sec = milliseconds / 1000;
     delay.tv_nsec = (milliseconds % 1000) * 1000000L;
     while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
     }
+#endif
 }
 
 static void *tick_thread(void *arg)
@@ -1663,8 +2126,29 @@ static void *tick_thread(void *arg)
         }
         pthread_mutex_unlock(&d->play_lock);
         emit_snapshot(d, 0);
+        {
+            int connected;
+            int notify;
+
+            pthread_mutex_lock(&d->discord_lock);
+            discord_sync(d, 0);
+            connected = d->discord != NULL &&
+                        lm_discord_rpc_is_connected(d->discord);
+            notify = connected != d->discord_connected_last;
+            if (notify) {
+                d->discord_connected_last = connected;
+            }
+            pthread_mutex_unlock(&d->discord_lock);
+            if (notify) {
+                emit_discord(d);
+            }
+        }
         if (d->suggest != NULL &&
             lm_suggest_poll(d->suggest, &suggestion)) {
+            /* Only hand the suggestions to the GUI. Resolving a stream URL
+             * for every suggested track here floods YouTube while the Home
+             * feed loads, and a blocked client then cannot play anything.
+             * Stream URLs are resolved when a track is chosen or queued. */
             emit_suggest(d, &suggestion);
         }
         sleep_ms(TICK_MS);
@@ -1679,31 +2163,32 @@ static void *tick_thread(void *arg)
 
 static int setup_paths(daemon *d)
 {
-    const char *home = getenv("HOME");
+    char cfg[1024];
+    char cache[1024];
+    char dir[1200];
     char *dsp_path;
 
-    (void)snprintf(d->cache_dir, sizeof(d->cache_dir),
-                   "%s/.cache/litemusic/audio", home != NULL ? home : ".");
+    lm_os_config(cfg, sizeof(cfg));
+    lm_os_mkdirs(cfg);
+    lm_os_server_cache(cache, sizeof(cache));
+    lm_os_mkdirs(cache);
+
+    (void)snprintf(d->cache_dir, sizeof(d->cache_dir), "%s/audio", cache);
     dsp_path = lm_dsp_default_path();
     if (dsp_path != NULL) {
         (void)snprintf(d->dsp_path, sizeof(d->dsp_path), "%s", dsp_path);
         free(dsp_path);
     } else {
-        (void)snprintf(d->dsp_path, sizeof(d->dsp_path),
-                       "%s/.config/litemusic/audio.conf",
-                       home != NULL ? home : ".");
+        (void)snprintf(d->dsp_path, sizeof(d->dsp_path), "%s/audio.conf",
+                       cfg);
     }
-    (void)snprintf(d->cookies_path, sizeof(d->cookies_path),
-                   "%s/.config/litemusic/cookies.txt", home != NULL ? home : ".");
-    {
-        char parent[1024];
-        (void)snprintf(parent, sizeof(parent), "%s/.cache/litemusic",
-                       home != NULL ? home : ".");
-        (void)snprintf(d->lyrics_dir, sizeof(d->lyrics_dir), "%s/lyrics",
-                       parent);
-        (void)mkdir(parent, 0755);
-        (void)mkdir(d->lyrics_dir, 0755);
-    }
+    (void)snprintf(d->cookies_path, sizeof(d->cookies_path), "%s/cookies.txt",
+                   cfg);
+    (void)snprintf(d->discord_path, sizeof(d->discord_path), "%s/discord.json",
+                   cfg);
+    (void)snprintf(dir, sizeof(dir), "%s/lyrics", cache);
+    (void)snprintf(d->lyrics_dir, sizeof(d->lyrics_dir), "%s", dir);
+    lm_os_mkdirs(d->lyrics_dir);
     return 0;
 }
 
@@ -1782,11 +2267,20 @@ static lm_status setup_daemon(daemon *d, char err[LM_ERR_BUF])
     }
     (void)lm_player_apply_dsp(d->player, &d->dsp, dsp_err);
     (void)lm_player_set_volume(d->player, 60, dsp_err);
+    d->discord = lm_discord_rpc_create();
+    if (d->discord != NULL) {
+        lm_discord_rpc_configure(d->discord, d->discord_enabled,
+                                 d->discord_client_id);
+    }
     return LM_OK;
 }
 
 static void teardown_daemon(daemon *d)
 {
+    if (d->discord != NULL) {
+        lm_discord_rpc_destroy(d->discord);
+        d->discord = NULL;
+    }
     if (d->player != NULL) {
         char err[LM_ERR_BUF] = "";
         (void)lm_player_stop(d->player, err);
@@ -1834,17 +2328,18 @@ static void teardown_daemon(daemon *d)
 /* The backend is a small TCP server on the loopback interface. The GUI
  * connects, sends one JSON command per line, and reads one JSON event per
  * line. No files, no pipes: other local tools can use the same port. */
-static int open_listener(void)
+static daemon_sock open_listener(void)
 {
-    int fd;
+    daemon_sock fd;
     int yes = 1;
     struct sockaddr_in addr;
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        return -1;
+    if (fd == DAEMON_BAD_SOCK) {
+        return DAEMON_BAD_SOCK;
     }
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes,
+                     sizeof(yes));
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(0x7f000001u); /* 127.0.0.1 */
@@ -1853,13 +2348,13 @@ static int open_listener(void)
         listen(fd, 4) != 0) {
         (void)fprintf(stderr, "[server] cannot use 127.0.0.1:%d: %s\n",
                       SERVER_PORT, strerror(errno));
-        (void)close(fd);
-        return -1;
+        daemon_close(fd);
+        return DAEMON_BAD_SOCK;
     }
     return fd;
 }
 
-static int accept_client(int listen_fd)
+static daemon_sock accept_client(daemon_sock listen_fd)
 {
     fd_set set;
     struct timeval timeout;
@@ -1869,12 +2364,90 @@ static int accept_client(int listen_fd)
     FD_SET(listen_fd, &set);
     timeout.tv_sec = SERVER_ACCEPT_TIMEOUT_S;
     timeout.tv_usec = 0;
-    ready = select(listen_fd + 1, &set, NULL, NULL, &timeout);
+    ready = select((int)listen_fd + 1, &set, NULL, NULL, &timeout);
     if (ready <= 0) {
-        return -1;
+        return DAEMON_BAD_SOCK;
     }
     return accept(listen_fd, NULL, NULL);
 }
+
+#ifdef _WIN32
+/* Windows sockets are not stdio streams. stdout goes into a pipe, and a
+ * small thread forwards the bytes to the GUI socket. Commands come back
+ * through recv() in lm_getline. */
+typedef struct WinBridge {
+    intptr_t sock;
+    int read_fd;
+} WinBridge;
+
+static void *win_writer_main(void *arg)
+{
+    WinBridge *b = arg;
+    char buf[8192];
+
+    for (;;) {
+        int n = _read(b->read_fd, buf, (unsigned int)sizeof(buf));
+        int off = 0;
+        if (n <= 0) {
+            break;
+        }
+        while (off < n) {
+            int sent = send((SOCKET)b->sock, buf + off, n - off, 0);
+            if (sent <= 0) {
+                return NULL;
+            }
+            off += sent;
+        }
+    }
+    return NULL;
+}
+
+static ssize_t lm_getline(char **line, size_t *cap, intptr_t sock)
+{
+    static char inbuf[16384];
+    static size_t in_len;
+    static size_t in_pos;
+    size_t used = 0;
+
+    if (*line == NULL || *cap == 0) {
+        *cap = 4096;
+        *line = malloc(*cap);
+        if (*line == NULL) {
+            return -1;
+        }
+    }
+    for (;;) {
+        char c;
+        if (in_pos >= in_len) {
+            int n = recv((SOCKET)sock, inbuf, (int)sizeof(inbuf), 0);
+            if (n <= 0) {
+                break;
+            }
+            in_len = (size_t)n;
+            in_pos = 0;
+        }
+        c = inbuf[in_pos++];
+        if (used + 2 > *cap) {
+            size_t want = *cap * 2;
+            char *grown = realloc(*line, want);
+            if (grown == NULL) {
+                return -1;
+            }
+            *line = grown;
+            *cap = want;
+        }
+        (*line)[used++] = c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    if (used == 0) {
+        return -1;
+    }
+    (*line)[used] = '\0';
+    return (ssize_t)used;
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1884,10 +2457,15 @@ int main(int argc, char **argv)
     ssize_t line_len;
     char err[LM_ERR_BUF] = "";
     lm_status status;
-    int listen_fd = -1;
-    int client_fd = -1;
+    daemon_sock listen_fd = DAEMON_BAD_SOCK;
+    daemon_sock client_fd = DAEMON_BAD_SOCK;
     FILE *input = NULL;
     int use_tcp = 1;
+#ifdef _WIN32
+    WinBridge bridge;
+    pthread_t bridge_thread;
+    int bridge_started = 0;
+#endif
 
     /* The old C GUI launches litemusic-daemon and talks over pipes. Keep
      * that path working; the new litemusic-server listens on TCP. */
@@ -1904,7 +2482,10 @@ int main(int argc, char **argv)
     lm_player_state_init(&d.last_state);
     pthread_mutex_init(&d.out_lock, NULL);
     pthread_mutex_init(&d.state_lock, NULL);
+    pthread_mutex_init(&d.discord_lock, NULL);
     pthread_mutex_init(&d.prefetch_lock, NULL);
+    pthread_mutex_init(&d.worker_lock, NULL);
+    pthread_cond_init(&d.worker_cond, NULL);
     pthread_mutex_init(&d.search_lock, NULL);
     pthread_mutex_init(&d.display_lock, NULL);
     pthread_cond_init(&d.search_cond, NULL);
@@ -1912,16 +2493,27 @@ int main(int argc, char **argv)
     pthread_cond_init(&d.play_cond, NULL);
     lm_track_init(&d.play_job.track);
     atomic_init(&d.stop, 0);
+#ifndef _WIN32
     (void)signal(SIGPIPE, SIG_IGN);
+#else
+    {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            (void)fprintf(stderr, "[server] Winsock failed\n");
+            return 1;
+        }
+    }
+#endif
 
     setup_paths(&d);
+    discord_load_config(&d);
 
     if (!use_tcp) {
         input = stdin;
     } else {
         /* Listen first, so the GUI can connect while the audio starts. */
         listen_fd = open_listener();
-        if (listen_fd < 0) {
+        if (listen_fd == DAEMON_BAD_SOCK) {
             teardown_daemon(&d);
             lm_queue_free(&d.display_queue);
             return 1;
@@ -1929,8 +2521,8 @@ int main(int argc, char **argv)
         (void)fprintf(stderr, "[server] listening on 127.0.0.1:%d\n",
                       SERVER_PORT);
         client_fd = accept_client(listen_fd);
-        (void)close(listen_fd);
-        if (client_fd < 0) {
+        daemon_close(listen_fd);
+        if (client_fd == DAEMON_BAD_SOCK) {
             (void)fprintf(stderr, "[server] no GUI connected in time\n");
             teardown_daemon(&d);
             lm_queue_free(&d.display_queue);
@@ -1938,31 +2530,60 @@ int main(int argc, char **argv)
         }
         {
             int yes = 1;
-            (void)setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &yes,
-                             sizeof(yes));
+            (void)setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY,
+                             (const char *)&yes, sizeof(yes));
         }
+#ifdef _WIN32
+        /* stdout now writes into a pipe; the bridge thread sends it to
+         * the GUI. Input is read with recv() in lm_getline. */
+        {
+            int pfd[2];
+            if (_pipe(pfd, 65536, _O_BINARY) < 0 ||
+                _dup2(pfd[1], 1) < 0) {
+                if (client_fd != DAEMON_BAD_SOCK) {
+                    daemon_close(client_fd);
+                }
+                teardown_daemon(&d);
+                lm_queue_free(&d.display_queue);
+                return 1;
+            }
+            _close(pfd[1]);
+            bridge.sock = (intptr_t)client_fd;
+            bridge.read_fd = pfd[0];
+            if (pthread_create(&bridge_thread, NULL, win_writer_main,
+                               &bridge) == 0) {
+                bridge_started = 1;
+            }
+            input = NULL;
+        }
+#else
         /* stdout now writes straight to the client socket. */
-        if (dup2(client_fd, STDOUT_FILENO) < 0) {
-            (void)close(client_fd);
+        if (dup2((int)client_fd, STDOUT_FILENO) < 0) {
+            daemon_close(client_fd);
             teardown_daemon(&d);
             lm_queue_free(&d.display_queue);
             return 1;
         }
-        input = fdopen(client_fd, "r");
+        input = fdopen((int)client_fd, "r");
         if (input == NULL) {
-            (void)close(client_fd);
+            daemon_close(client_fd);
             teardown_daemon(&d);
             lm_queue_free(&d.display_queue);
             return 1;
         }
+#endif
     }
 
     status = setup_daemon(&d, err);
     if (status != LM_OK) {
         emit_error(&d, 0, 0, "startup", err, NULL);
+#ifndef _WIN32
         if (use_tcp) {
             (void)fclose(input);
         }
+#else
+        (void)input;
+#endif
         teardown_daemon(&d);
         lm_queue_free(&d.display_queue);
         pthread_mutex_destroy(&d.prefetch_lock);
@@ -1976,6 +2597,7 @@ int main(int argc, char **argv)
     emit_snapshot(&d, 1);
     emit_queue(&d);
     emit_dsp(&d);
+    emit_discord(&d);
 
     if (pthread_create(&d.tick_thread, NULL, tick_thread, &d) != 0) {
         emit_error(&d, 0, 0, "startup", "cannot start the tick thread", NULL);
@@ -2002,8 +2624,13 @@ int main(int argc, char **argv)
         d.play_started = 1;
     }
 
+#ifdef _WIN32
+    while (!atomic_load(&d.stop) &&
+           (line_len = lm_getline(&line, &line_cap, (intptr_t)client_fd)) >= 0) {
+#else
     while (!atomic_load(&d.stop) &&
            (line_len = getline(&line, &line_cap, input)) >= 0) {
+#endif
         lm_json doc;
         yyjson_val *root;
 
@@ -2032,9 +2659,14 @@ int main(int argc, char **argv)
     }
 
     free(line);
+#ifndef _WIN32
     if (use_tcp) {
         (void)fclose(input);
     }
+#else
+    (void)input;
+    (void)bridge_started;
+#endif
     atomic_store(&d.stop, 1);
     if (d.tick_started) {
         (void)pthread_join(d.tick_thread, NULL);
@@ -2055,12 +2687,37 @@ int main(int argc, char **argv)
         (void)pthread_join(d.play_thread, NULL);
         d.play_started = 0;
     }
+    /* Let detached workers (lyrics, radio, downloads, prefetch) finish
+     * before their clients and resolvers go away. A slow network job must
+     * not hold Quit for long; exit without freeing instead of racing it. */
+    {
+        struct timespec deadline;
+        int busy;
+        pthread_mutex_lock(&d.worker_lock);
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 1;
+        while (d.workers > 0) {
+            if (pthread_cond_timedwait(&d.worker_cond, &d.worker_lock,
+                                       &deadline) != 0) {
+                break;
+            }
+        }
+        busy = d.workers;
+        pthread_mutex_unlock(&d.worker_lock);
+        if (busy > 0) {
+            (void)fflush(stdout);
+            _exit(0);
+        }
+    }
+    pthread_cond_destroy(&d.worker_cond);
+    pthread_mutex_destroy(&d.worker_lock);
     teardown_daemon(&d);
     lm_queue_free(&d.display_queue);
     for (int i = 0; i < d.search_cache_count; i++) {
         lm_queue_free(&d.search_cache[i].results);
     }
     lm_player_state_free(&d.last_state);
+    pthread_mutex_destroy(&d.discord_lock);
     pthread_mutex_destroy(&d.state_lock);
     pthread_mutex_destroy(&d.out_lock);
     lm_track_free(&d.play_job.track);

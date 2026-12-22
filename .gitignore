@@ -14,3 +14,7 @@ skills-lock.json
 build-uni/
 dist/
 third_party/mpv/Frameworks/
+
+# Windows build output and downloaded deps
+build-win/
+deps/

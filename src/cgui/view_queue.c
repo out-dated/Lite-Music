@@ -21,7 +21,7 @@ void view_queue(App *a)
 
     gfx_shadow(a->g, q, 18.0f, 26.0f, 8.0f,
                col_alpha(TH.shadow, TH.shadow.a * t));
-    gfx_rect(a->g, q, 18.0f, col_alpha(TH.panel_solid, 0.97f));
+    gfx_rect(a->g, q, 18.0f, theme_fill(TH.panel_solid, 0.97f));
     gfx_border(a->g, q, 18.0f, 1.0f, col_alpha(TH.stroke_hi, 0.9f));
 
     font_text_weight(a->g, a->font,

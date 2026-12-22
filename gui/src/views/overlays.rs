@@ -712,6 +712,8 @@ pub fn render_prefs_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &
         .collapsible(false)
         .title_bar(false)
         .default_width(620.0)
+        .vscroll(true)
+        .max_height(720.0)
         .frame(egui::Frame::none())
         .show(ctx, |ui| {
             solid_glass_frame(ui, 18.0, Vec2::new(20.0, 18.0), theme, |ui| {
@@ -834,6 +836,74 @@ pub fn render_prefs_window(app: &mut LiteMusicApp, ctx: &egui::Context, theme: &
                 if changed {
                     app.config.save();
                 }
+
+                ui.add_space(14.0);
+
+                // -------- Discord Rich Presence --------
+                section_label(ui, theme, "DISCORD RICH PRESENCE");
+                ui.add_space(6.0);
+                let mut discord_on = app.discord_enabled;
+                if toggle_row(
+                    ui,
+                    theme,
+                    &mut discord_on,
+                    "Show what you play on Discord",
+                    "Uses the Discord desktop app",
+                ) {
+                    app.discord_enabled = discord_on;
+                    let id = app.discord_id_edit.trim().to_string();
+                    app.discord_id_edit = id.clone();
+                    app.discord_id_dirty = false;
+                    let _ = app.daemon.send(DaemonCommand::Discord {
+                        enabled: discord_on,
+                        client_id: id,
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut app.discord_id_edit)
+                            .hint_text("Discord Application ID")
+                            .desired_width((ui.available_width() - 76.0).max(120.0)),
+                    );
+                    if field.changed() {
+                        app.discord_id_dirty = true;
+                    }
+                    let enter = field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let apply = small_button(ui, theme, "Apply").clicked() || enter;
+                    if apply {
+                        let id = app.discord_id_edit.trim().to_string();
+                        app.discord_id_edit = id.clone();
+                        app.discord_id_dirty = false;
+                        let _ = app.daemon.send(DaemonCommand::Discord {
+                            enabled: app.discord_enabled,
+                            client_id: id,
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                let (discord_status, discord_color) = if !app.discord_enabled {
+                    ("Off".to_string(), theme.text_faint)
+                } else if app.discord_client_id.trim().is_empty() {
+                    (
+                        "Create an app at discord.com/developers/applications and paste its Application ID."
+                            .to_string(),
+                        theme.text_dim,
+                    )
+                } else if app.discord_connected {
+                    ("Connected to Discord".to_string(), theme.success)
+                } else {
+                    (
+                        "Waiting for the Discord desktop app".to_string(),
+                        theme.text_dim,
+                    )
+                };
+                ui.label(
+                    RichText::new(discord_status)
+                        .size(10.5)
+                        .color(discord_color),
+                );
 
                 ui.add_space(14.0);
 
