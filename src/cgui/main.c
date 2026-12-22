@@ -603,7 +603,9 @@ static void preload_covers(App *a)
 
 int main(void)
 {
-    App a;
+    /* App holds the track lists and feed (more than 1 MB). Keep it out of
+     * the stack: the Windows default stack cannot hold it. */
+    static App a;
     char err[512] = "";
     const char *shot = getenv("LM_SHOT");
     int shot_frame = 90;
