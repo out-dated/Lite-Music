@@ -566,7 +566,7 @@ static void player_bar(App *a)
         }
         if (ui->released && a->seek_drag) {
             int64_t target =
-                (int64_t)clampf(a->seek_t, 0.0f, 1.0f) * (int64_t)dur;
+                (int64_t)(clampf(a->seek_t, 0.0f, 1.0f) * (double)dur);
             a->seek_drag = false;
             model_seek(m, &a->ipc, target);
         }

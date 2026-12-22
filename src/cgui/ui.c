@@ -57,6 +57,16 @@ bool ui_hot(Ui *ui, LRect r)
     if (ui->blocked) {
         return false;
     }
+    /* Scroll views clip drawing, so widgets that are scrolled out of view
+     * must not receive hover or clicks either. */
+    if (ui->clip_on) {
+        if (ui->mouse.x < ui->clip.x ||
+            ui->mouse.x >= ui->clip.x + ui->clip.w ||
+            ui->mouse.y < ui->clip.y ||
+            ui->mouse.y >= ui->clip.y + ui->clip.h) {
+            return false;
+        }
+    }
     return ui->mouse.x >= r.x && ui->mouse.x < r.x + r.w &&
            ui->mouse.y >= r.y && ui->mouse.y < r.y + r.h;
 }
@@ -338,6 +348,8 @@ void ui_scroll_begin(Ctx *c, int id, LRect view, Scroll *s, float content_h)
         }
     }
     s->y = clampf(s->y, 0.0f, max);
+    ui->clip_on = true;
+    ui->clip = view;
     gfx_push_clip(c->g, view);
 }
 
@@ -359,6 +371,7 @@ void ui_scroll_end(Ctx *c, LRect view, Scroll *s, float content_h)
         s->y = max;
     }
     gfx_pop_clip(c->g);
+    ui->clip_on = false;
     if (max <= 0.5f) {
         s->dragging = false;
         return;

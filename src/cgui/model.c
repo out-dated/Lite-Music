@@ -1290,6 +1290,14 @@ void model_prev(Model *m, Ipc *ipc)
 
 void model_seek(Model *m, Ipc *ipc, int64_t ms)
 {
+    /* Leave a small gap before the end: a seek to the exact end makes the
+     * engine report end-of-file and start the next song. */
+    if (ms < 0) {
+        ms = 0;
+    }
+    if (m->duration_ms > 0 && ms > m->duration_ms - 250) {
+        ms = m->duration_ms > 250 ? m->duration_ms - 250 : 0;
+    }
     m->position_ms = ms;
     m->snapshot_time = m->now;
     ipc_seek(ipc, ms);

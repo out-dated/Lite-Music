@@ -47,6 +47,8 @@ typedef struct Ui {
 
     double blink;
     bool in_scroll;
+    bool clip_on; /* a scroll view is active: ignore hits outside `clip` */
+    LRect clip;
     bool blocked; /* a modal sheet is open: background widgets ignore input */
     bool animating; /* a widget animation is still in motion this frame */
 } Ui;
