@@ -100,6 +100,7 @@ jobs:
           $env:LM_PAGE = "home"
           $env:LM_SHOT = "$pwd\dist\win-home.png"
           $env:LM_SHOT_DELAY = "3"
+          $env:LM_TRACE = "$pwd\dist\win-trace.log"
           $env:APPDATA = "$pwd\dist\winhome\AppData\Roaming"
           $env:LOCALAPPDATA = "$pwd\dist\winhome\AppData\Local"
           New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
@@ -107,6 +108,7 @@ jobs:
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "app did not exit in 60 s" }
           Write-Output "exit code: $($p.ExitCode)"
           Get-Content "dist\win-run.log"
+          if (Test-Path "dist\win-trace.log") { Write-Output "--- trace:"; Get-Content "dist\win-trace.log" }
           if (-not (Test-Path "dist\win-home.png")) { throw "screenshot was not written" }
           Get-Item "dist\win-home.png" | Format-Table Name, Length
 
@@ -119,6 +121,7 @@ jobs:
             dist/*Windows*.zip
             dist/win-home.png
             dist/win-run.log
+            dist/win-trace.log
           if-no-files-found: warn
 
       - name: Publish release assets

@@ -23,6 +23,7 @@
 #include "img.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -601,6 +602,27 @@ static void preload_covers(App *a)
     }
 }
 
+/* Startup trace for the Windows smoke test: set LM_TRACE to a file path. */
+static void trace(const char *fmt, ...)
+{
+    const char *path = getenv("LM_TRACE");
+    va_list ap;
+    FILE *f;
+
+    if (path == NULL) {
+        return;
+    }
+    f = fopen(path, "a");
+    if (f == NULL) {
+        return;
+    }
+    va_start(ap, fmt);
+    (void)vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
 int main(void)
 {
     /* App holds the track lists and feed (more than 1 MB). Keep it out of
@@ -634,11 +656,13 @@ int main(void)
     double next_media = 0.0;
 
     memset(&a, 0, sizeof(a));
+    trace("main start");
 
     /* Start the data layer first, so the server and the first cover
      * downloads work while the window and its graphics start up. */
     model_init(&a.model);
     thumbs_init(&a.thumbs);
+    trace("data init done");
     if (!demo && !ipc_start(&a.ipc)) {
         (void)fprintf(stderr, "daemon: %s\n", a.ipc.err);
         a.model.online = false;
@@ -648,8 +672,10 @@ int main(void)
 
     if (!glfwInit()) {
         (void)fprintf(stderr, "glfwInit failed\n");
+        trace("glfwInit failed");
         return 1;
     }
+    trace("glfwInit ok");
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -660,8 +686,10 @@ int main(void)
     a.win = glfwCreateWindow(1180, 780, "Lite Music", NULL, NULL);
     if (a.win == NULL) {
         (void)fprintf(stderr, "window failed\n");
+        trace("window failed");
         return 1;
     }
+    trace("window ok");
     glfwMakeContextCurrent(a.win);
     glfwSwapInterval(shot != NULL ? 0 : 1);
     glfwSetWindowSizeLimits(a.win, 980, 640, GLFW_DONT_CARE,
@@ -679,8 +707,10 @@ int main(void)
     a.g = gfx_create(err, sizeof(err));
     if (a.g == NULL) {
         (void)fprintf(stderr, "gfx: %s\n", err);
+        trace("gfx failed: %s", err);
         return 1;
     }
+    trace("gfx ok");
     {
         float scale = 1.0f;
         glfwGetWindowContentScale(a.win, &scale, NULL);
@@ -689,18 +719,24 @@ int main(void)
     }
     if (a.font == NULL) {
         (void)fprintf(stderr, "font failed\n");
+        trace("font failed");
         return 1;
     }
+    trace("font ok");
     if (!icons_init(&a.icons, err, sizeof(err))) {
         (void)fprintf(stderr, "icons: %s\n", err);
+        trace("icons failed: %s", err);
         return 1;
     }
+    trace("icons ok");
     theme_init();
     background_init(&a.bg);
     background_load(&a.bg);
     background_sync(&a.bg, TH.dark);
+    trace("background ok");
     ui_init(&a.ui);
     plugins_init(&a.plugins, &a);
+    trace("plugins ok");
     a.plugin_panel_plugin = -1;
     a.plugin_panel_button = -1;
     a.volume = a.model.volume;
@@ -792,8 +828,10 @@ int main(void)
         a.playlist_pick_track = a.model.current;
     }
 
+    trace("demo seed done");
     app_layout(&a);
     preload_covers(&a);
+    trace("covers preloaded");
     glfwShowWindow(a.win);
     start = glfwGetTime();
     last = start;
@@ -812,6 +850,9 @@ int main(void)
     while (!glfwWindowShouldClose(a.win)) {
         double now;
         float dt;
+        if ((frame % 30) == 0) {
+            trace("frame %d time %.2f", frame, a.time);
+        }
         int w;
         int h;
         float scale = 1.0f;
@@ -1179,7 +1220,9 @@ int main(void)
                 }
             }
             if (!waiting) {
+                trace("screenshot start");
                 screenshot(a.win, shot);
+                trace("screenshot done");
                 glfwSetWindowShouldClose(a.win, GLFW_TRUE);
             }
         }
